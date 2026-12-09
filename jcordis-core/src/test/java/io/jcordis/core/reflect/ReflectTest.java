@@ -149,6 +149,53 @@ class ReflectTest {
     }
 
     @Test
+    void settingAServiceByIsolatedKeyShouldNotRefreshOrNotifyAnotherRealm() {
+        Context root = Context.create();
+        ServiceKey<String> keyA = ServiceKey.unique("foo");
+        ServiceKey<String> keyB = ServiceKey.unique("foo");
+        Context realmA = root.isolate("foo", keyA);
+        Context realmB = root.isolate("foo", keyB);
+        realmA.provide("foo", "a-before");
+        realmB.provide("foo", "b-before");
+
+        java.util.concurrent.atomic.AtomicInteger runsA = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger runsB = new java.util.concurrent.atomic.AtomicInteger();
+        Fiber consumerA = realmA.inject(List.of("foo"), (ctx, config) -> {
+            runsA.incrementAndGet();
+            return null;
+        });
+        Fiber consumerB = realmB.inject(List.of("foo"), (ctx, config) -> {
+            runsB.incrementAndGet();
+            return null;
+        });
+        consumerA.await().join();
+        consumerB.await().join();
+
+        java.util.concurrent.atomic.AtomicInteger eventsA = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger eventsB = new java.util.concurrent.atomic.AtomicInteger();
+        realmA.on("internal/service", (thisArg, args) -> {
+            eventsA.incrementAndGet();
+            return null;
+        });
+        realmB.on("internal/service", (thisArg, args) -> {
+            eventsB.incrementAndGet();
+            return null;
+        });
+
+        root.set(keyA, "a-after");
+
+        assertThat(consumerA.localValue("foo")).isEqualTo("a-after");
+        assertThat(consumerB.localValue("foo")).isEqualTo("b-before");
+        assertThat(runsA).hasValue(1);
+        assertThat(runsB).hasValue(1);
+        assertThat(eventsA).hasValue(1);
+        assertThat(eventsB).hasValue(0);
+
+        consumerA.disposeAsync().join();
+        consumerB.disposeAsync().join();
+    }
+
+    @Test
     void concurrentSetAndDisposeShouldNotResurrectAService() {
         for (int attempt = 0; attempt < 32; attempt++) {
             Context root = Context.create();
