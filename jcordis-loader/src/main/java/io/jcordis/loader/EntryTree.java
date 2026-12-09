@@ -272,9 +272,21 @@ public abstract class EntryTree {
 
     /** Waits for all pending entry tasks to settle. */
     public void await() {
+        boolean notifiedAfterDrain = false;
         while (true) {
             List<Object> tasks = getTasks();
-            if (tasks.isEmpty()) return;
+            if (tasks.isEmpty()) {
+                // A service check may depend on the absence of pending entry
+                // tasks. Re-notify its consumers once after the task barrier
+                // settles, then wait for any newly activated entries as well.
+                if (!notifiedAfterDrain && loader() != null) {
+                    notifiedAfterDrain = true;
+                    Loader currentLoader = loader();
+                    currentLoader.ctx().reflect().notify(List.of("loader"), currentLoader.ctx());
+                    continue;
+                }
+                return;
+            }
             CompletableFuture<?>[] futures = tasks.stream()
                     .map(task -> task instanceof CompletableFuture<?> future
                             ? future
