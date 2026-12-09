@@ -168,19 +168,6 @@ public final class ReflectService {
         }
     }
 
-    /**
-     * Atomically reserves a property name for one declaration kind. A
-     * get-then-put sequence is not sufficient here: concurrent provide and
-     * mixin calls could otherwise both observe an undeclared name and publish
-     * incompatible declarations.
-     */
-    private void declareProperty(String name, String kind) {
-        String declared = props.putIfAbsent(name, kind);
-        if (declared != null && !declared.equals(kind)) {
-            throw new IllegalStateException("property \"" + name + "\" is already declared as " + declared);
-        }
-    }
-
     /** Declares mixin accessor keys for a service. */
     public void mixin(String source, List<String> keys) {
         for (String key : keys) {
