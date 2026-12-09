@@ -63,6 +63,10 @@ public final class ReflectService {
             }
             return impl.withValue(value);
         });
+        // Re-publish the new Impl snapshot to injected consumers. The provider
+        // identity is unchanged, so refresh() will update their local value
+        // without unnecessarily unloading and re-running their plugin body.
+        notify(List.of(name), source);
     }
 
     /**
