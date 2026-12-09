@@ -85,15 +85,17 @@ public abstract class EntryTree {
     }
 
     public String ensureId(EntryOptions options) {
-        if (options.id == null) {
-            do {
-                options.id = Long.toHexString((long) (Math.random() * 0xffffffffL));
-            } while (store.containsKey(options.id));
-        } else if (options.id.contains(SEP)) {
-            // IDs containing the tree separator cannot be resolved by resolve().
-            throw new IllegalArgumentException("entry id must not contain \"" + SEP + "\": " + options.id);
+        synchronized (mutationLock) {
+            if (options.id == null) {
+                do {
+                    options.id = Long.toHexString((long) (Math.random() * 0xffffffffL));
+                } while (store.containsKey(options.id));
+            } else if (options.id.contains(SEP)) {
+                // IDs containing the tree separator cannot be resolved by resolve().
+                throw new IllegalArgumentException("entry id must not contain \"" + SEP + "\": " + options.id);
+            }
+            return options.id;
         }
-        return options.id;
     }
 
     public Entry resolve(String id) {
@@ -103,7 +105,7 @@ public abstract class EntryTree {
             for (int i = 0; i < parts.length - 1; i++) {
                 Entry entry = tree.store.get(parts[i]);
                 if (entry == null || entry.subtree == null) {
-                    throw new IllegalArgumentException(\"cannot resolve entry \" + id);
+                    throw new IllegalArgumentException("cannot resolve entry " + id);
                 }
                 tree = entry.subtree;
             }
