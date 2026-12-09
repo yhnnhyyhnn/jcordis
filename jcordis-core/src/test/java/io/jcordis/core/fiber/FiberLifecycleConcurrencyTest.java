@@ -199,6 +199,41 @@ class FiberLifecycleConcurrencyTest {
     }
 
     @Test
+    void dependencyCachePublication_shouldBeAtomicWithRegistryReplacement() {
+        Context ctx = Context.create();
+        ctx.provide("atomic", "old");
+        Impl snapshot = ctx.reflect().getImpl("atomic", true, ctx);
+        CountDownLatch publicationEntered = new CountDownLatch(1);
+        CountDownLatch releasePublication = new CountDownLatch(1);
+        CountDownLatch replacementStarted = new CountDownLatch(1);
+
+        CompletableFuture<Boolean> publication = CompletableFuture.supplyAsync(() ->
+                ctx.reflect().publishIfCurrent("atomic", ctx, snapshot, () -> {
+                    publicationEntered.countDown();
+                    await(releasePublication, "dependency cache publication");
+                }));
+        try {
+            assertThat(await(publicationEntered)).isTrue();
+            CompletableFuture<Void> replacement = CompletableFuture.runAsync(() -> {
+                replacementStarted.countDown();
+                ctx.reflect().set("atomic", "new", ctx);
+            });
+            assertThat(await(replacementStarted)).isTrue();
+            assertThat(replacement.isDone())
+                    .as("registry replacement must wait until cache publication leaves compute")
+                    .isFalse();
+
+            releasePublication.countDown();
+            assertThat(publication.join()).isTrue();
+            replacement.join();
+            assertThat(ctx.reflect().get("atomic", ctx)).isEqualTo("new");
+        } finally {
+            releasePublication.countDown();
+            ctx.fiber().disposeAsync().join();
+        }
+    }
+
+    @Test
     void restartRacingWithDependencyInvalidation_shouldSettleToPending() {
         Context ctx = Context.create();
         AtomicBoolean ready = new AtomicBoolean(true);
