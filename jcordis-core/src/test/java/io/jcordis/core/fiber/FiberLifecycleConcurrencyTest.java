@@ -163,7 +163,6 @@ class FiberLifecycleConcurrencyTest {
         fiber.disposeAsync().join();
     }
 
-
     @Test
     void concurrentDependencyChecks_shouldNotPublishAnOlderProviderAfterANewerOne() {
         Context ctx = Context.create();
@@ -186,8 +185,7 @@ class FiberLifecycleConcurrencyTest {
         try {
             assertThat(await(staleCheckEntered)).isTrue();
             ctx.reflect().set("versioned", "new", ctx);
-            CompletableFuture<Void> latestCheck =
-                    CompletableFuture.runAsync(() -> fiber.checkImpl("versioned"));
+            CompletableFuture<Void> latestCheck = CompletableFuture.runAsync(() -> fiber.checkImpl("versioned"));
             releaseStaleCheck.countDown();
             CompletableFuture.allOf(staleCheck, latestCheck).join();
 
