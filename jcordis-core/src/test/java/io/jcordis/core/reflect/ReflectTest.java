@@ -5,7 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.jcordis.core.context.Context;
 import io.jcordis.core.fiber.Fiber;
+import io.jcordis.core.service.ServiceKey;
+import io.jcordis.core.util.Disposable;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -65,6 +69,63 @@ class ReflectTest {
                 })
                 .await()
                 .join();
+    }
+
+    @Test
+    void settingAProvidedServiceShouldNotPreventDisposal() {
+        Context root = Context.create();
+        Disposable registration = root.provide("foo", "before");
+
+        root.set("foo", "after");
+        registration.dispose();
+
+        assertThat(root.<Object>get("foo")).isNull();
+    }
+
+    @Test
+    void settingAServiceByKeyShouldPreserveItsRegistrationIdentity() {
+        Context root = Context.create();
+        Disposable registration = root.provide("foo", "before");
+
+        root.reflect().set(ServiceKey.of("foo"), "after");
+        registration.dispose();
+
+        assertThat(root.<Object>get("foo")).isNull();
+    }
+
+    @Test
+    void concurrentSetAndDisposeShouldNotResurrectAService() {
+        for (int attempt = 0; attempt < 32; attempt++) {
+            Context root = Context.create();
+            Disposable registration = root.provide("foo", "before");
+            CountDownLatch start = new CountDownLatch(1);
+
+            CompletableFuture<Void> set = CompletableFuture.runAsync(() -> {
+                await(start);
+                try {
+                    root.set("foo", "after");
+                } catch (IllegalStateException ignored) {
+                    // Disposal won the race; setting a missing service is invalid.
+                }
+            });
+            CompletableFuture<Void> dispose = CompletableFuture.runAsync(() -> {
+                await(start);
+                registration.dispose();
+            });
+
+            start.countDown();
+            CompletableFuture.allOf(set, dispose).join();
+            assertThat(root.<Object>get("foo")).isNull();
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while waiting to start race", exception);
+        }
     }
 
     @Test
