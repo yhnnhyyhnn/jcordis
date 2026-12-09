@@ -77,7 +77,7 @@ public final class Entry {
     }
 
     /** Applies new options, reinitializing or updating the fiber as needed. */
-    public void update(EntryOptions source, boolean create, boolean force) {
+    public synchronized void update(EntryOptions source, boolean create, boolean force) {
         if (initializing) {
             // re-entrant update during init: the outer init owns this entry
             return;
@@ -256,7 +256,7 @@ public final class Entry {
         }
     }
 
-    private void init() {
+    private synchronized void init() {
         if (disabled()) return;
         initializing = true;
         try {
