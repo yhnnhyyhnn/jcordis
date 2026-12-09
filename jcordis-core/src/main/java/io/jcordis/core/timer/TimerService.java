@@ -199,8 +199,7 @@ public class TimerService extends Service {
                 return new ScheduleResult(null, callback);
             }
             if (!noTrailing) {
-                return new ScheduleResult(
-                        scheduler().schedule(execute, delay - elapsed, TimeUnit.MILLISECONDS), null);
+                return new ScheduleResult(scheduler().schedule(execute, delay - elapsed, TimeUnit.MILLISECONDS), null);
             }
             return new ScheduleResult(null, null);
         });
