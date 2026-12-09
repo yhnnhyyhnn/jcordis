@@ -44,7 +44,6 @@ public final class Entry {
         this.tree = parent.tree;
         this.parent = parent;
         this.ctx = parent.ctx.extend();
-        tree.loader().emitEntryInit(this);
     }
 
     public Context ctx() {

@@ -31,6 +31,8 @@ public abstract class EntryTree {
     private final Context treeCtx;
     private volatile Loader loader;
     private final EntryTree parentTree;
+    /** Shared by every subtree so cross-tree ownership changes are atomic. */
+    private final Object mutationLock;
     private final List<CommitListener> commitListeners = new CopyOnWriteArrayList<>();
     public final EntryGroup root;
     public final Map<String, Entry> store = new ConcurrentHashMap<>();
@@ -44,6 +46,7 @@ public abstract class EntryTree {
         this.treeCtx = ctx.extend();
         this.loader = loader;
         this.parentTree = parentTree;
+        this.mutationLock = parentTree == null ? new Object() : parentTree.mutationLock;
         this.root = new EntryGroup(treeCtx, this);
     }
 
@@ -60,10 +63,16 @@ public abstract class EntryTree {
         return loader;
     }
 
+    Object mutationLock() {
+        return mutationLock;
+    }
+
     public List<Entry> entries() {
-        List<Entry> result = new ArrayList<>();
-        collect(this, result);
-        return result;
+        synchronized (mutationLock) {
+            List<Entry> result = new ArrayList<>();
+            collect(this, result);
+            return result;
+        }
     }
 
     private void collect(EntryTree tree, List<Entry> result) {
@@ -76,41 +85,47 @@ public abstract class EntryTree {
     }
 
     public String ensureId(EntryOptions options) {
-        if (options.id == null) {
-            do {
-                options.id = Long.toHexString((long) (Math.random() * 0xffffffffL));
-            } while (store.containsKey(options.id));
-        } else if (options.id.contains(SEP)) {
-            // IDs containing the tree separator cannot be resolved by resolve().
-            throw new IllegalArgumentException("entry id must not contain \"" + SEP + "\": " + options.id);
+        synchronized (mutationLock) {
+            if (options.id == null) {
+                do {
+                    options.id = Long.toHexString((long) (Math.random() * 0xffffffffL));
+                } while (store.containsKey(options.id));
+            } else if (options.id.contains(SEP)) {
+                // IDs containing the tree separator cannot be resolved by resolve().
+                throw new IllegalArgumentException("entry id must not contain \"" + SEP + "\": " + options.id);
+            }
+            return options.id;
         }
-        return options.id;
     }
 
     public Entry resolve(String id) {
-        String[] parts = id.split(SEP);
-        EntryTree tree = this;
-        for (int i = 0; i < parts.length - 1; i++) {
-            Entry entry = tree.store.get(parts[i]);
-            if (entry == null || entry.subtree == null) {
+        synchronized (mutationLock) {
+            String[] parts = id.split(SEP);
+            EntryTree tree = this;
+            for (int i = 0; i < parts.length - 1; i++) {
+                Entry entry = tree.store.get(parts[i]);
+                if (entry == null || entry.subtree == null) {
+                    throw new IllegalArgumentException("cannot resolve entry " + id);
+                }
+                tree = entry.subtree;
+            }
+            Entry entry = tree.store.get(parts[parts.length - 1]);
+            if (entry == null) {
                 throw new IllegalArgumentException("cannot resolve entry " + id);
             }
-            tree = entry.subtree;
+            return entry;
         }
-        Entry entry = tree.store.get(parts[parts.length - 1]);
-        if (entry == null) {
-            throw new IllegalArgumentException("cannot resolve entry " + id);
-        }
-        return entry;
     }
 
     public EntryGroup resolveGroup(String id) {
-        if (id == null) return root;
-        Entry entry = resolve(id);
-        if (entry.subgroup == null) {
-            throw new IllegalArgumentException("entry " + id + " is not a group");
+        synchronized (mutationLock) {
+            if (id == null) return root;
+            Entry entry = resolve(id);
+            if (entry.subgroup == null) {
+                throw new IllegalArgumentException("entry " + id + " is not a group");
+            }
+            return entry.subgroup;
         }
-        return entry.subgroup;
     }
 
     /** Executes a tree command (command pattern). */
@@ -120,39 +135,54 @@ public abstract class EntryTree {
 
     /** Creates an entry under the given parent group. */
     public String create(EntryOptions options, String parent) {
-        EntryGroup group = resolveGroup(parent);
-        String id = group.tree.ensureId(options);
-        group.data.add(options);
+        EntryGroup group;
+        String id;
+        synchronized (mutationLock) {
+            group = resolveGroup(parent);
+            id = group.tree.ensureId(options);
+            group.data.add(options);
+        }
         group.tree.commit(EntryChange.created(id, group, options));
         return group.create(options);
     }
 
     public void remove(String id) {
-        Entry entry = resolve(id);
-        EntryGroup group = entry.parent;
-        EntryOptions legacy = entry.options;
-        group.remove(id);
+        Entry entry;
+        EntryGroup group;
+        EntryOptions legacy;
+        synchronized (mutationLock) {
+            entry = resolve(id);
+            group = entry.parent;
+            legacy = entry.options;
+            entry = group.removeEntry(id);
+        }
+        group.disposeRemoved(entry);
         group.tree.commit(EntryChange.removed(id, group, legacy));
     }
 
     /** Updates an entry, optionally moving it to another parent group. */
     public void update(String id, EntryOptions options, String parent) {
-        Entry entry = resolve(id);
-        EntryGroup source = entry.parent;
-        EntryOptions legacy = entry.options.copy();
+        Entry entry;
+        EntryGroup source;
+        EntryOptions legacy;
         boolean crossTree = false;
-        if (parent != null) {
-            EntryGroup target = resolveGroup(parent);
-            crossTree = target.tree != source.tree;
-            if (crossTree) {
-                transferOwnership(entry, target.tree);
+        synchronized (mutationLock) {
+            entry = resolve(id);
+            source = entry.parent;
+            legacy = entry.options.copy();
+            if (parent != null) {
+                EntryGroup target = resolveGroup(parent);
+                crossTree = target.tree != source.tree;
+                if (crossTree) {
+                    transferOwnership(entry, target.tree);
+                }
+                source.unlink(entry.options);
+                target.data.add(entry.options);
+                entry.parent = target;
             }
-            source.unlink(entry.options);
-            target.data.add(entry.options);
-            entry.parent = target;
         }
-        // `Entry.update` assigns the new options before it returns, so the
-        // change is fully visible to `commit()` (mirrors Cordis's ordering)
+        // Never hold the structural lock while invoking plugin code or waiting
+        // for fiber lifecycle work; callbacks may themselves mutate the tree.
         entry.update(options, false, true);
         commitMove(entry, source, legacy, crossTree);
     }
@@ -163,17 +193,24 @@ public abstract class EntryTree {
      * {@code EntryTree.update(id, options, parent)} with an explicit parent.
      */
     public void transfer(String id, String parent) {
-        Entry entry = resolve(id);
-        EntryGroup source = entry.parent;
-        EntryGroup target = parent == null ? root : resolveGroup(parent);
-        EntryOptions legacy = entry.options.copy();
-        boolean crossTree = target.tree != source.tree;
-        if (crossTree) {
-            transferOwnership(entry, target.tree);
+        Entry entry;
+        EntryGroup source;
+        EntryGroup target;
+        EntryOptions legacy;
+        boolean crossTree;
+        synchronized (mutationLock) {
+            entry = resolve(id);
+            source = entry.parent;
+            target = parent == null ? root : resolveGroup(parent);
+            legacy = entry.options.copy();
+            crossTree = target.tree != source.tree;
+            if (crossTree) {
+                transferOwnership(entry, target.tree);
+            }
+            source.unlink(entry.options);
+            target.data.add(entry.options);
+            entry.parent = target;
         }
-        source.unlink(entry.options);
-        target.data.add(entry.options);
-        entry.parent = target;
         entry.update(new EntryOptions(), false, true);
         commitMove(entry, source, legacy, crossTree);
     }
@@ -207,11 +244,20 @@ public abstract class EntryTree {
      */
     private static void transferOwnership(Entry entry, EntryTree target) {
         EntryTree source = entry.parent.tree;
-        if (target.store.get(entry.options.id) != null) {
-            throw new IllegalArgumentException("entry " + entry.options.id + " already exists in the target tree");
+        Object lock = source.mutationLock;
+        if (lock != target.mutationLock) {
+            throw new IllegalArgumentException("cannot transfer entries between unrelated trees");
         }
-        source.store.remove(entry.options.id);
-        target.store.put(entry.options.id, entry);
+        synchronized (lock) {
+            String id = entry.options.id;
+            if (target.store.putIfAbsent(id, entry) != null) {
+                throw new IllegalArgumentException("entry " + id + " already exists in the target tree");
+            }
+            if (!source.store.remove(id, entry)) {
+                target.store.remove(id, entry);
+                throw new IllegalStateException("source tree no longer owns entry " + id);
+            }
+        }
     }
 
     /** Resolves the plugin body for the given entry name. */
