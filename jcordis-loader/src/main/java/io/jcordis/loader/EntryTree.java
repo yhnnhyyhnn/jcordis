@@ -145,10 +145,16 @@ public abstract class EntryTree {
     }
 
     public void remove(String id) {
-        Entry entry = resolve(id);
-        EntryGroup group = entry.parent;
-        EntryOptions legacy = entry.options;
-        group.remove(id);
+        Entry entry;
+        EntryGroup group;
+        EntryOptions legacy;
+        synchronized (mutationLock) {
+            entry = resolve(id);
+            group = entry.parent;
+            legacy = entry.options;
+            entry = group.removeEntry(id);
+        }
+        group.disposeRemoved(entry);
         group.tree.commit(EntryChange.removed(id, group, legacy));
     }
 
