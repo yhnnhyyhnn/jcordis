@@ -208,8 +208,8 @@ class FiberLifecycleConcurrencyTest {
         CountDownLatch releasePublication = new CountDownLatch(1);
         CountDownLatch replacementStarted = new CountDownLatch(1);
 
-        CompletableFuture<Boolean> publication = CompletableFuture.supplyAsync(() ->
-                ctx.reflect().publishIfCurrent("atomic", ctx, snapshot, () -> {
+        CompletableFuture<Boolean> publication =
+                CompletableFuture.supplyAsync(() -> ctx.reflect().publishIfCurrent("atomic", ctx, snapshot, () -> {
                     publicationEntered.countDown();
                     await(releasePublication, "dependency cache publication");
                 }));
