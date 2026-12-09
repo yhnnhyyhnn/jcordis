@@ -259,8 +259,7 @@ class FiberLifecycleConcurrencyTest {
         });
         fiberRef.set(fiber);
 
-        CompletableFuture.runAsync(() -> fiber.restart().join())
-                .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        CompletableFuture.runAsync(() -> fiber.restart().join()).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
         assertThat(bodyRuns).hasValue(3);
         assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
