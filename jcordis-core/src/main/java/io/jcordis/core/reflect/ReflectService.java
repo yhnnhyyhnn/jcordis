@@ -44,22 +44,25 @@ public final class ReflectService {
     }
 
     public <T> void set(ServiceKey<T> key, T value) {
-        Impl impl = store.get(key);
-        if (impl == null) {
-            throw new IllegalStateException("cannot set property \"" + key.name() + "\" without provide");
-        }
-        store.put(key, new Impl(impl.name(), value, impl.fiber(), impl.check()));
+        store.compute(key, (ignored, impl) -> {
+            if (impl == null) {
+                throw new IllegalStateException("cannot set property \"" + key.name() + "\" without provide");
+            }
+            return impl.withValue(value);
+        });
     }
 
     public void set(String name, Object value, Context source) {
-        Impl impl = getImpl(name, false, source);
-        if (impl == null) {
-            throw new IllegalStateException("cannot set property \"" + name + "\" without provide");
-        }
-        if (impl.fiber() != source.fiber()) {
-            throw new IllegalStateException("cannot set property \"" + name + "\" in multiple fibers");
-        }
-        store.put(implKey(name, source), impl.withValue(value));
+        ServiceKey<?> key = implKey(name, source);
+        store.compute(key, (ignored, impl) -> {
+            if (impl == null) {
+                throw new IllegalStateException("cannot set property \"" + name + "\" without provide");
+            }
+            if (impl.fiber() != source.fiber()) {
+                throw new IllegalStateException("cannot set property \"" + name + "\" in multiple fibers");
+            }
+            return impl.withValue(value);
+        });
     }
 
     /** Returns the impl under {@code name}, or {@code null} when missing or inactive. */
@@ -130,7 +133,10 @@ public final class ReflectService {
                                 notify(List.of(name), source);
                             }
                             return io.jcordis.core.fiber.EffectResult.of(() -> {
-                                store.remove(key, impl);
+                                store.computeIfPresent(
+                                        key,
+                                        (ignored, current) ->
+                                                current.registration() == impl.registration() ? null : current);
                                 if (source.fiber() instanceof io.jcordis.core.fiber.FiberImpl owner) {
                                     owner.removeProvision(impl);
                                 }
