@@ -12,6 +12,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -239,6 +240,30 @@ class FiberLifecycleConcurrencyTest {
         assertThat(bodyRuns)
                 .as("unavailable dependency must not execute the body again")
                 .hasValue(1);
+        fiber.disposeAsync().join();
+    }
+
+    @Test
+    void reentrantRestartFromBody_shouldNotDeadlockTransitionDrainer() throws Exception {
+        Context ctx = Context.create();
+        AtomicInteger bodyRuns = new AtomicInteger();
+        AtomicBoolean nestedRestart = new AtomicBoolean(false);
+        AtomicReference<Fiber> fiberRef = new AtomicReference<>();
+
+        Fiber fiber = ctx.plugin((c, config) -> {
+            int run = bodyRuns.incrementAndGet();
+            if (run == 2 && nestedRestart.compareAndSet(false, true)) {
+                fiberRef.get().restart().join();
+            }
+            return null;
+        });
+        fiberRef.set(fiber);
+
+        CompletableFuture.runAsync(() -> fiber.restart().join())
+                .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+        assertThat(bodyRuns).hasValue(3);
+        assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
         fiber.disposeAsync().join();
     }
 
