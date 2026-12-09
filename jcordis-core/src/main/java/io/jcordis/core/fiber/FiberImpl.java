@@ -53,6 +53,8 @@ public final class FiberImpl implements Fiber {
      * writes and refresh() reads must be safe.
      */
     private final Map<String, Impl> store = new ConcurrentHashMap<>();
+    /** Serializes provider lookup, availability checks, and cache publication. */
+    private final Object dependencyMonitor = new Object();
     /** Services this fiber provides (registered/unregistered with the impl). */
     private final List<Impl> provisions = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -500,24 +502,30 @@ public final class FiberImpl implements Fiber {
 
     @Override
     public void checkImpl(String name) {
-        Impl impl = ctx.reflect().getImpl(name, true, ctx);
-        if (impl == null) {
-            store.remove(name);
-            return;
-        }
-        if (impl.check() != null) {
-            try {
-                if (!impl.check().test(impl.value())) {
-                    store.remove(name);
-                    return;
-                }
-            } catch (Throwable error) {
-                impl.fiber().ctx().logger().error(error);
+        synchronized (dependencyMonitor) {
+            // Keep lookup, availability evaluation, and cache publication in
+            // one critical section. Otherwise an older notification can pause
+            // in its predicate, let a newer notification publish a replacement,
+            // then overwrite that replacement with its stale Impl.
+            Impl impl = ctx.reflect().getImpl(name, true, ctx);
+            if (impl == null) {
                 store.remove(name);
                 return;
             }
+            if (impl.check() != null) {
+                try {
+                    if (!impl.check().test(impl.value())) {
+                        store.remove(name);
+                        return;
+                    }
+                } catch (Throwable error) {
+                    impl.fiber().ctx().logger().error(error);
+                    store.remove(name);
+                    return;
+                }
+            }
+            store.put(name, impl);
         }
-        store.put(name, impl);
     }
 
     @Override
