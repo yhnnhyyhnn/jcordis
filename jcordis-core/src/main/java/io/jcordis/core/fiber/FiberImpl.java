@@ -753,8 +753,10 @@ public final class FiberImpl implements Fiber {
             RuntimeException failure = null;
             StateChange unloadingChange;
             List<Disposable> snapshot = List.of();
+            boolean shouldDispose;
             synchronized (lifecycle) {
-                if (disposed.compareAndSet(false, true)) {
+                shouldDispose = disposed.compareAndSet(false, true);
+                if (shouldDispose) {
                     unloadingChange = transitionStateLocked(FiberState.UNLOADING);
                     snapshot = new ArrayList<>(disposables);
                     disposables.clear();
@@ -763,17 +765,18 @@ public final class FiberImpl implements Fiber {
                     unloadingChange = null;
                 }
             }
-            publishStateChange(unloadingChange);
-            if (unloadingChange != null || state != FiberState.DISPOSED) {
-                for (int i = snapshot.size() - 1; i >= 0; i--) {
-                    try {
-                        snapshot.get(i).dispose();
-                    } catch (RuntimeException e) {
-                        if (failure == null) failure = e;
-                    }
-                }
-                transitionState(FiberState.DISPOSED);
+            if (!shouldDispose) {
+                return CompletableFuture.completedFuture(null);
             }
+            publishStateChange(unloadingChange);
+            for (int i = snapshot.size() - 1; i >= 0; i--) {
+                try {
+                    snapshot.get(i).dispose();
+                } catch (RuntimeException e) {
+                    if (failure == null) failure = e;
+                }
+            }
+            transitionState(FiberState.DISPOSED);
             return failure != null ? CompletableFuture.failedFuture(failure) : CompletableFuture.completedFuture(null);
         }
         // the plugin lifecycle was registered as an effect on the parent
