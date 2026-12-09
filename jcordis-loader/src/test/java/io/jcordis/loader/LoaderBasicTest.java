@@ -9,10 +9,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -333,7 +333,12 @@ class LoaderBasicTest {
         assertThat(initialBodyEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
         EntryOptions updated = entry("a", "foo", "latest");
-        CompletableFuture<Void> update = CompletableFuture.runAsync(() -> loader.update("a", updated, null));
+        CountDownLatch updateStarted = new CountDownLatch(1);
+        CompletableFuture<Void> update = CompletableFuture.runAsync(() -> {
+            updateStarted.countDown();
+            loader.update("a", updated, null);
+        });
+        assertThat(updateStarted.await(5, TimeUnit.SECONDS)).isTrue();
         try {
             assertThatThrownBy(() -> update.get(100, TimeUnit.MILLISECONDS))
                     .isInstanceOf(TimeoutException.class);
