@@ -50,6 +50,7 @@ public final class ReflectService {
             }
             return impl.withValue(value);
         });
+        notify(List.of(key.name()), key);
     }
 
     public void set(String name, Object value, Context source) {
@@ -198,6 +199,37 @@ public final class ReflectService {
                     Objects.equals(((Context) target).isolateKey(serviceName), source.isolateKey(serviceName));
             source.events().emit(filter, "internal/service", serviceName, impl == null ? null : impl.value());
         }
+    }
+
+    /**
+     * Re-checks consumers addressed by an explicit service key. This is
+     * necessary for isolated contexts, whose service key cannot be recovered
+     * from the root context used by the key-based setter.
+     */
+    private void notify(List<String> names, ServiceKey<?> key) {
+        for (PluginRuntime runtime : ctx.registry().values()) {
+            for (Fiber fiber : runtime.fibers()) {
+                boolean hasUpdate = false;
+                for (String name : names) {
+                    if (!fiber.inject().containsKey(name)) continue;
+                    if (!Objects.equals(effectiveKey(fiber.ctx(), name), key)) continue;
+                    hasUpdate = true;
+                    fiber.checkImpl(name);
+                }
+                if (hasUpdate) fiber.refresh();
+            }
+        }
+        for (String name : names) {
+            Impl impl = store.get(key);
+            io.jcordis.core.event.EventFilter filter =
+                    target -> Objects.equals(effectiveKey((Context) target, name), key);
+            ctx.events().emit(filter, "internal/service", name, impl == null ? null : impl.value());
+        }
+    }
+
+    private ServiceKey<?> effectiveKey(Context context, String name) {
+        ServiceKey<?> key = context.isolateKey(name);
+        return key != null ? key : ServiceKey.of(name);
     }
 
     /** Declares mixin accessor keys for a service. */

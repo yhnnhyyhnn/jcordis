@@ -120,6 +120,35 @@ class ReflectTest {
     }
 
     @Test
+    void settingAServiceByIsolatedKeyShouldUpdateInjectedSnapshotWithoutReloadingBody() {
+        Context root = Context.create();
+        ServiceKey<String> key = ServiceKey.unique("foo");
+        Context isolated = root.isolate("foo", key);
+        isolated.provide("foo", "before");
+
+        java.util.concurrent.atomic.AtomicInteger bodyRuns = new java.util.concurrent.atomic.AtomicInteger();
+        Fiber consumer = isolated.inject(List.of("foo"), (ctx, config) -> {
+            bodyRuns.incrementAndGet();
+            return null;
+        });
+        consumer.await().join();
+
+        assertThat(consumer.localValue("foo")).isEqualTo("before");
+        assertThat(bodyRuns).hasValue(1);
+
+        root.set(key, "after");
+
+        assertThat(consumer.localValue("foo"))
+                .as("key-based set must publish the replacement Impl into isolated consumers")
+                .isEqualTo("after");
+        assertThat(bodyRuns)
+                .as("changing a service value must not restart consumers when the provider is unchanged")
+                .hasValue(1);
+
+        consumer.disposeAsync().join();
+    }
+
+    @Test
     void concurrentSetAndDisposeShouldNotResurrectAService() {
         for (int attempt = 0; attempt < 32; attempt++) {
             Context root = Context.create();
