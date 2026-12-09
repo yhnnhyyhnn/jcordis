@@ -4,8 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.jcordis.core.context.Context;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
 import org.junit.jupiter.api.Test;
 
@@ -133,5 +133,4 @@ class CrossTreeMoveTest {
         boolean secondSourceRetained = loader.resolve("g2").subtree.store.containsKey("same");
         assertThat(firstSourceRetained).isNotEqualTo(secondSourceRetained);
     }
-
 }
