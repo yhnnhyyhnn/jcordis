@@ -1,12 +1,16 @@
 package io.jcordis.core.fiber;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.jcordis.core.context.Context;
 import io.jcordis.core.util.Disposable;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -28,14 +32,13 @@ class FiberLifecycleConcurrencyTest {
         CountDownLatch allowRunnerToReturn = new CountDownLatch(1);
         AtomicInteger disposeCalls = new AtomicInteger();
 
-        CompletableFuture<Disposable> registration = CompletableFuture.supplyAsync(() ->
-                ctx.effect(
-                        runner -> {
-                            runnerEntered.countDown();
-                            await(allowRunnerToReturn);
-                            return EffectResult.of(disposeCalls::incrementAndGet);
-                        },
-                        "blocked-effect"));
+        CompletableFuture<Disposable> registration = CompletableFuture.supplyAsync(() -> ctx.effect(
+                runner -> {
+                    runnerEntered.countDown();
+                    await(allowRunnerToReturn);
+                    return EffectResult.of(disposeCalls::incrementAndGet);
+                },
+                "blocked-effect"));
 
         try {
             assertThat(await(runnerEntered)).as("effect runner entered").isTrue();
@@ -47,7 +50,7 @@ class FiberLifecycleConcurrencyTest {
             allowRunnerToReturn.countDown();
         }
 
-        registration.join();
+        assertThatThrownBy(registration::join).hasCauseInstanceOf(CordisError.class);
 
         assertThat(disposeCalls)
                 .as("resource returned after Fiber teardown is disposed immediately")
@@ -78,8 +81,7 @@ class FiberLifecycleConcurrencyTest {
         Context ctx = Context.create();
         AtomicInteger invocations = new AtomicInteger();
         CompletableFuture<Object> restartGate = new CompletableFuture<>();
-        Fiber fiber = ctx.plugin((c, config) ->
-                invocations.incrementAndGet() == 1 ? null : restartGate);
+        Fiber fiber = ctx.plugin((c, config) -> invocations.incrementAndGet() == 1 ? null : restartGate);
 
         assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
 
@@ -104,8 +106,8 @@ class FiberLifecycleConcurrencyTest {
         AtomicInteger invocations = new AtomicInteger();
         AtomicInteger staleResourceDisposals = new AtomicInteger();
 
-        Fiber fiber = ctx.plugin((c, config) ->
-                invocations.incrementAndGet() == 1 ? firstGeneration : secondGeneration);
+        Fiber fiber =
+                ctx.plugin((c, config) -> invocations.incrementAndGet() == 1 ? firstGeneration : secondGeneration);
 
         CompletableFuture<Fiber> restart = fiber.restart();
         assertThat(invocations).hasValue(2);
@@ -120,6 +122,127 @@ class FiberLifecycleConcurrencyTest {
         assertThat(staleResourceDisposals)
                 .as("resource returned by superseded generation is released")
                 .hasValue(1);
+    }
+
+    @Test
+    void simultaneousDependencyNotifications_shouldActivateFiberOnce() {
+        Context ctx = Context.create();
+        AtomicInteger bodyRuns = new AtomicInteger();
+        AtomicBoolean aReady = new AtomicBoolean(false);
+        AtomicBoolean bReady = new AtomicBoolean(false);
+
+        ctx.reflect().provide("svc-a", "a", ctx, ignored -> aReady.get());
+        ctx.reflect().provide("svc-b", "b", ctx, ignored -> bReady.get());
+
+        Fiber fiber = ctx.inject(List.of("svc-a", "svc-b"), (c, config) -> {
+            bodyRuns.incrementAndGet();
+            return null;
+        });
+        assertThat(fiber.state()).isEqualTo(FiberState.PENDING);
+
+        aReady.set(true);
+        bReady.set(true);
+        CyclicBarrier start = new CyclicBarrier(2);
+        CompletableFuture<Void> notifyA = CompletableFuture.runAsync(() -> {
+            await(start, "first notification barrier");
+            ctx.reflect().notify(java.util.List.of("svc-a"), ctx);
+        });
+        CompletableFuture<Void> notifyB = CompletableFuture.runAsync(() -> {
+            await(start, "second notification barrier");
+            ctx.reflect().notify(java.util.List.of("svc-b"), ctx);
+        });
+
+        CompletableFuture.allOf(notifyA, notifyB).join();
+        fiber.await().join();
+
+        assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
+        assertThat(bodyRuns)
+                .as("one dependency epoch must produce one body activation")
+                .hasValue(1);
+        fiber.disposeAsync().join();
+    }
+
+    @Test
+    void restartRacingWithDependencyInvalidation_shouldSettleToPending() {
+        Context ctx = Context.create();
+        AtomicBoolean ready = new AtomicBoolean(true);
+        AtomicInteger bodyRuns = new AtomicInteger();
+
+        ctx.reflect().provide("gated", "value", ctx, ignored -> ready.get());
+        Fiber fiber = ctx.inject(java.util.List.of("gated"), (c, config) -> {
+            bodyRuns.incrementAndGet();
+            return null;
+        });
+
+        assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
+        assertThat(bodyRuns).hasValue(1);
+
+        ready.set(false);
+        CyclicBarrier start = new CyclicBarrier(2);
+        CompletableFuture<?> restart = CompletableFuture.runAsync(() -> {
+            await(start, "restart barrier");
+            fiber.restart().join();
+        });
+        CompletableFuture<?> invalidate = CompletableFuture.runAsync(() -> {
+            await(start, "invalidation barrier");
+            ctx.reflect().notify(java.util.List.of("gated"), ctx);
+        });
+
+        CompletableFuture.allOf(restart, invalidate).join();
+        fiber.await().join();
+
+        assertThat(fiber.state())
+                .as("the final state must reflect the unavailable dependency")
+                .isEqualTo(FiberState.PENDING);
+        fiber.disposeAsync().join();
+    }
+
+    @Test
+    void restartOverlappingDependencyInvalidation_shouldNotReloadUnavailableBody() {
+        Context ctx = Context.create();
+        AtomicBoolean ready = new AtomicBoolean(true);
+        AtomicInteger bodyRuns = new AtomicInteger();
+        CountDownLatch unloadEntered = new CountDownLatch(1);
+        CountDownLatch allowUnloadToFinish = new CountDownLatch(1);
+
+        ctx.reflect().provide("gated", "value", ctx, ignored -> ready.get());
+        Fiber fiber = ctx.inject(List.of("gated"), (c, config) -> {
+            if (bodyRuns.incrementAndGet() == 1) {
+                return (Disposable) () -> {
+                    unloadEntered.countDown();
+                    await(allowUnloadToFinish);
+                };
+            }
+            return null;
+        });
+
+        assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
+        CompletableFuture<?> restart = CompletableFuture.runAsync(() -> fiber.restart().join());
+
+        try {
+            assertThat(await(unloadEntered)).as("restart began unloading old body").isTrue();
+            ready.set(false);
+            ctx.reflect().notify(List.of("gated"), ctx);
+        } finally {
+            allowUnloadToFinish.countDown();
+        }
+
+        restart.join();
+        fiber.await().join();
+
+        assertThat(fiber.state())
+                .as("a stale restart transition must not load after dependency invalidation")
+                .isEqualTo(FiberState.PENDING);
+        assertThat(bodyRuns).as("unavailable dependency must not execute the body again").hasValue(1);
+        fiber.disposeAsync().join();
+    }
+
+    private static void await(CyclicBarrier barrier, String description) {
+        try {
+            barrier.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError("failed at " + description, e);
+        }
     }
 
     private static boolean await(CountDownLatch latch) {

@@ -6,6 +6,7 @@ import io.jcordis.core.reflect.Impl;
 import io.jcordis.core.registry.PluginRuntime;
 import io.jcordis.core.registry.RegistryService;
 import io.jcordis.core.util.Disposable;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -67,6 +68,19 @@ public final class FiberImpl implements Fiber {
      * callbacks are never invoked while holding it (see {@link #drainEffects}).
      */
     private final Object lifecycle = new Object();
+
+    /**
+     * Per-Fiber mailbox. Only its drainer executes body transitions; callers
+     * may enqueue while a transition is running without overlapping unload
+     * and reload sequences. The mailbox monitor is never held while plugin
+     * code, events, or disposables are invoked.
+     */
+    private final Object transitionMonitor = new Object();
+    private final ArrayDeque<TransitionTask> transitionQueue = new ArrayDeque<>();
+    private boolean drainingTransitions;
+    private boolean refreshQueued;
+
+    private record TransitionTask(Runnable action, CompletableFuture<Void> completion) {}
 
     private volatile Context ctx;
     private volatile int uid;
@@ -238,31 +252,32 @@ public final class FiberImpl implements Fiber {
      * new body loads on the next refresh (mirrors Cordis's {@code _replace}).
      */
     public void replaceRuntime(PluginRuntime runtime, Map<String, Object> inject) {
-        if (runtime != this.runtime) {
-            this.runtime.fibers().remove(this);
-            runtime.fibers().add(this);
-            this.runtime = runtime;
-        }
-        this.inject = new HashMap<>(inject);
-        // rebuild the fiber context from the definition parent, applying the
-        // new inject configs as intercepts (the constructor builds it the
-        // same way)
-        Context rebuilt = parent.ctx().child(this);
-        for (Map.Entry<String, Object> entry : inject.entrySet()) {
-            if (entry.getValue() != null) {
-                rebuilt = rebuilt.intercept(entry.getKey(), entry.getValue());
+        enqueueTransition(() -> {
+            if (disposed.get()) return;
+            if (runtime != this.runtime) {
+                this.runtime.fibers().remove(this);
+                runtime.fibers().add(this);
+                this.runtime = runtime;
             }
-        }
-        this.ctx = rebuilt;
-        ctx.events().emit((Object) null, "internal/replace", this);
-        // re-resolve the dependencies of the new declaration
-        store.clear();
-        for (String name : inject.keySet()) {
-            checkImpl(name);
-        }
-        error = null;
-        revision++;
-        refresh();
+            this.inject = new HashMap<>(inject);
+            // rebuild the fiber context from the definition parent, applying
+            // the new inject configs as intercepts
+            Context rebuilt = parent.ctx().child(this);
+            for (Map.Entry<String, Object> entry : inject.entrySet()) {
+                if (entry.getValue() != null) {
+                    rebuilt = rebuilt.intercept(entry.getKey(), entry.getValue());
+                }
+            }
+            this.ctx = rebuilt;
+            ctx.events().emit((Object) null, "internal/replace", this);
+            store.clear();
+            for (String name : inject.keySet()) {
+                checkImpl(name);
+            }
+            error = null;
+            revision++;
+            refreshInternal();
+        });
     }
 
     @Override
@@ -273,23 +288,23 @@ public final class FiberImpl implements Fiber {
     @Override
     public void update(Object config, boolean noSave) {
         assertActive();
-        // the update hooks assume a loaded body, so an unloaded fiber (never
-        // started, or failed) skips the chain and restarts directly; its new
-        // config still reaches persistence through `internal/commit` (mirrors
-        // Cordis #134). The root fiber (no runtime) counts as loaded.
-        boolean loaded = !INACTIVE.equals(epoch);
-        Object resolved = loaded ? resolveConfig(config) : null;
-        if (!noSave) {
-            ctx.events().emit(this, "internal/commit", config);
-        }
-        updateConfig(config);
-        // a failed fiber only recovers through update() (mirrors Cordis)
-        error = null;
-        if (loaded) {
-            ctx.events().waterfall(this, "internal/update", new Object[] {resolved}, args -> restart());
-        } else {
-            restart();
-        }
+        enqueueTransition(() -> {
+            assertActive();
+            // the update hooks assume a loaded body, so an unloaded fiber
+            // skips the chain and restarts directly.
+            boolean loaded = !INACTIVE.equals(epoch);
+            Object resolved = loaded ? resolveConfig(config) : null;
+            if (!noSave) {
+                ctx.events().emit(this, "internal/commit", config);
+            }
+            updateConfig(config);
+            error = null;
+            if (loaded) {
+                ctx.events().waterfall(this, "internal/update", new Object[] {resolved}, args -> restart());
+            } else {
+                restart();
+            }
+        });
     }
 
     /**
@@ -307,13 +322,13 @@ public final class FiberImpl implements Fiber {
         if (runtime == null) {
             return CompletableFuture.completedFuture(this);
         }
-        // bump the revision instead of routing through INACTIVE: the epoch
-        // always changes, so the body reloads even when the config (and every
-        // dependency uid) is unchanged, and a superseded load stays
-        // distinguishable from the newer one (mirrors Cordis #189)
-        revision++;
-        refresh();
-        return await();
+        CompletableFuture<Void> transition = enqueueTransition(() -> {
+            assertActive();
+            // Revision changes are serialized with dependency refreshes.
+            revision++;
+            refreshInternal();
+        });
+        return transition.thenCompose(ignored -> await());
     }
 
     /**
@@ -323,13 +338,6 @@ public final class FiberImpl implements Fiber {
      * be mis-disposed by a failed runner's rollback.
      */
     private static final ThreadLocal<List<Disposable>> IN_FLIGHT = new ThreadLocal<>();
-
-    /** Adds a disposable under the lifecycle lock. */
-    private void addDisposable(Disposable disposable) {
-        synchronized (lifecycle) {
-            disposables.add(disposable);
-        }
-    }
 
     /**
      * Snapshots the registered effects under the lock, then disposes them in
@@ -397,14 +405,26 @@ public final class FiberImpl implements Fiber {
                 collected.get(i).dispose();
             }
         });
+        boolean registered;
         synchronized (lifecycle) {
-            disposables.add(wrapper);
-            effectMetas.add(meta);
-            // nested effects register under the enclosing runner's collector
-            List<Disposable> owner = IN_FLIGHT.get();
-            if (owner != null) {
-                owner.add(wrapper);
+            registered = !disposed.get();
+            if (registered) {
+                disposables.add(wrapper);
+                effectMetas.add(meta);
+                // nested effects register under the enclosing runner's collector
+                List<Disposable> owner = IN_FLIGHT.get();
+                if (owner != null) {
+                    owner.add(wrapper);
+                }
             }
+        }
+        if (!registered) {
+            try {
+                wrapper.dispose();
+            } catch (RuntimeException error) {
+                ctx.logger().error(error);
+            }
+            throw new CordisError(CordisError.Code.INACTIVE_EFFECT);
         }
         return wrapper;
     }
@@ -501,16 +521,77 @@ public final class FiberImpl implements Fiber {
     @Override
     public void refresh() {
         if (runtime == null) return;
-        StringBuilder epoch = new StringBuilder().append(revision);
+        enqueueRefresh();
+    }
+
+    /** Coalesces refresh requests that have not started draining yet. */
+    private CompletableFuture<Void> enqueueRefresh() {
+        synchronized (transitionMonitor) {
+            if (refreshQueued) {
+                return CompletableFuture.completedFuture(null);
+            }
+            refreshQueued = true;
+        }
+        return enqueueTransition(() -> {
+            synchronized (transitionMonitor) {
+                refreshQueued = false;
+            }
+            refreshInternal();
+        });
+    }
+
+    /** Runs only on this Fiber's transition drainer. */
+    private void refreshInternal() {
+        if (disposed.get() || runtime == null) return;
+        setEpoch(resolveEpoch());
+    }
+
+    /** Computes the desired epoch from the latest dependency snapshot. */
+    private String resolveEpoch() {
+        StringBuilder targetEpoch = new StringBuilder().append(revision);
         for (String name : inject.keySet()) {
             Impl impl = store.get(name);
             if (impl == null) {
-                setEpoch(INACTIVE);
-                return;
+                return INACTIVE;
             }
-            epoch.append(':').append(impl.fiber().uid());
+            targetEpoch.append(':').append(impl.fiber().uid());
         }
-        setEpoch(epoch.toString());
+        return targetEpoch.toString();
+    }
+
+    private CompletableFuture<Void> enqueueTransition(Runnable action) {
+        CompletableFuture<Void> completion = new CompletableFuture<>();
+        boolean drain;
+        synchronized (transitionMonitor) {
+            transitionQueue.addLast(new TransitionTask(action, completion));
+            drain = !drainingTransitions;
+            if (drain) {
+                drainingTransitions = true;
+            }
+        }
+        if (drain) {
+            drainTransitions();
+        }
+        return completion;
+    }
+
+    private void drainTransitions() {
+        while (true) {
+            TransitionTask task;
+            synchronized (transitionMonitor) {
+                task = transitionQueue.pollFirst();
+                if (task == null) {
+                    drainingTransitions = false;
+                    return;
+                }
+            }
+            try {
+                task.action().run();
+                task.completion().complete(null);
+            } catch (Throwable failure) {
+                task.completion().completeExceptionally(failure);
+            }
+        }
     }
 
     private void setEpoch(String newEpoch) {
@@ -540,7 +621,18 @@ public final class FiberImpl implements Fiber {
             reload();
         } else {
             unloadBody();
-            reload();
+            if (disposed.get()) return;
+
+            // Dependency checks can be updated by ReflectService while this
+            // transition is unloading the previous body. Reconcile against
+            // that latest snapshot before starting a replacement body; never
+            // execute a body for an epoch that has already become obsolete.
+            String latestEpoch = resolveEpoch();
+            if (!Objects.equals(epoch, latestEpoch)) {
+                setEpoch(latestEpoch);
+            } else {
+                reload();
+            }
         }
     }
 
@@ -549,72 +641,103 @@ public final class FiberImpl implements Fiber {
      * value (mirrors Cordis's {@code _updateState}). Constructor-time and
      * root-fiber assignments set the field directly.
      */
-    private void transitionState(FiberState next) {
+    private record StateChange(FiberState oldState, FiberState newState) {}
+
+    /** Must be called while holding {@link #lifecycle}. */
+    private StateChange transitionStateLocked(FiberState next) {
+        // Once disposal has started, no body transition may publish a live
+        // state again. UNLOADING and DISPOSED are the only allowed successors.
+        if (disposed.get() && next != FiberState.UNLOADING && next != FiberState.DISPOSED) {
+            return null;
+        }
         FiberState old = state;
-        if (old == next) return;
+        if (old == next) return null;
         state = next;
-        ctx.events().emit((Object) null, "internal/status", this, old);
+        return new StateChange(old, next);
+    }
+
+    private void publishStateChange(StateChange change) {
+        if (change != null) {
+            ctx.events().emit((Object) null, "internal/status", this, change.oldState());
+        }
+    }
+
+    private void transitionState(FiberState next) {
+        StateChange change;
+        synchronized (lifecycle) {
+            change = transitionStateLocked(next);
+        }
+        publishStateChange(change);
     }
 
     private void reload() {
-        // identity of this load: a newer restart (revision bump) must not be
-        // failed, activated or de-tracked by the completion of this one
+        if (disposed.get()) return;
         String loadEpoch = epoch;
         transitionState(FiberState.LOADING);
         try {
+            if (disposed.get()) return;
             Object result = runtime.callback().apply(ctx, resolveConfig(config));
             if (result instanceof CompletableFuture<?> pending) {
                 @SuppressWarnings("unchecked")
                 CompletableFuture<Object> future = (CompletableFuture<Object>) pending;
-                inertia = future.handle((value, failure) -> {
-                    boolean superseded = !Objects.equals(epoch, loadEpoch);
-                    if (failure != null) {
-                        Throwable cause = unwrapCause(failure);
-                        // a superseded load still needs reporting, but cannot
-                        // fail the newer target (mirrors Cordis #189)
-                        if (superseded) {
-                            ctx.logger().error(cause);
-                        } else if (!disposed.get()) {
-                            handleBodyFailure(cause);
+                CompletableFuture<Void> completion = new CompletableFuture<>();
+                inertia = completion;
+                future.whenComplete((value, failure) -> {
+                    CompletableFuture<Void> commit = enqueueTransition(
+                            () -> completeAsyncLoad(loadEpoch, value, failure));
+                    commit.whenComplete((ignored, commitFailure) -> {
+                        if (commitFailure == null) {
+                            completion.complete(null);
+                        } else {
+                            completion.completeExceptionally(commitFailure);
                         }
-                    } else if (value instanceof Disposable disposable) {
-                        // the collect decision is atomic with the drain in
-                        // unload(): if the fiber was disposed in the meantime,
-                        // the produced disposable must not leak — dispose it
-                        // immediately (mirrors dispose.spec 'async return 2')
-                        boolean collected;
                         synchronized (lifecycle) {
-                            collected = !superseded && !disposed.get();
-                            if (collected) {
-                                disposables.add(disposable);
+                            if (inertia == completion) {
+                                inertia = null;
                             }
                         }
-                        if (collected) {
-                            transitionState(FiberState.ACTIVE);
-                            notifyServices();
-                        } else {
-                            disposable.dispose();
-                        }
-                    } else if (!superseded) {
-                        transitionState(FiberState.ACTIVE);
-                        notifyServices();
-                    }
-                    // mark the load as settled so tree task tracking sees it;
-                    // a superseded handle must not clear the newer load's task
-                    if (!superseded) {
-                        inertia = null;
-                    }
-                    return null;
+                    });
                 });
             } else {
-                if (result instanceof Disposable disposable) {
-                    addDisposable(disposable);
-                }
-                transitionState(FiberState.ACTIVE);
-                notifyServices();
+                completeSyncLoad(loadEpoch, result);
             }
         } catch (Throwable failure) {
-            handleBodyFailure(failure);
+            handleBodyFailure(failure, loadEpoch);
+        }
+    }
+
+    /** Commits an asynchronous body result on the Fiber transition drainer. */
+    private void completeAsyncLoad(String loadEpoch, Object value, Throwable failure) {
+        if (failure != null) {
+            Throwable cause = unwrapCause(failure);
+            if (!disposed.get() && Objects.equals(epoch, loadEpoch)) {
+                handleBodyFailure(cause, loadEpoch);
+            } else if (!Objects.equals(epoch, loadEpoch)) {
+                ctx.logger().error(cause);
+            }
+            return;
+        }
+        completeSyncLoad(loadEpoch, value);
+    }
+
+    /** Commits a body result; a successful commit transfers disposal ownership. */
+    private void completeSyncLoad(String loadEpoch, Object result) {
+        boolean committed;
+        StateChange change;
+        synchronized (lifecycle) {
+            committed = !disposed.get() && Objects.equals(epoch, loadEpoch);
+            if (committed && result instanceof Disposable disposable) {
+                disposables.add(disposable);
+            }
+            change = committed ? transitionStateLocked(FiberState.ACTIVE) : null;
+        }
+        publishStateChange(change);
+        if (committed) {
+            if (!disposed.get()) {
+                notifyServices();
+            }
+        } else if (result instanceof Disposable disposable) {
+            disposable.dispose();
         }
     }
 
@@ -623,10 +746,15 @@ public final class FiberImpl implements Fiber {
      * inactive (so no further transitions occur) and unloads the partial body.
      * Mirrors Cordis's {@code _reload} catch path.
      */
-    private void handleBodyFailure(Throwable failure) {
-        error = failure;
+    private void handleBodyFailure(Throwable failure, String expectedEpoch) {
+        synchronized (lifecycle) {
+            if (disposed.get() || !Objects.equals(epoch, expectedEpoch)) {
+                return;
+            }
+            error = failure;
+            epoch = INACTIVE;
+        }
         ctx.logger().error(failure);
-        epoch = INACTIVE;
         unloadBody();
         transitionState(FiberState.FAILED);
     }
@@ -655,8 +783,10 @@ public final class FiberImpl implements Fiber {
     }
 
     private void unload() {
-        if (!disposed.compareAndSet(false, true)) return;
-        uid = -1;
+        synchronized (lifecycle) {
+            if (!disposed.compareAndSet(false, true)) return;
+            uid = -1;
+        }
         ctx.events().emit((Object) null, "internal/plugin", this);
         RegistryService registry = ctx.registry();
         if (runtime != null && registry.has(runtime.callback())) {
@@ -705,23 +835,32 @@ public final class FiberImpl implements Fiber {
         // on pool workers that may all be busy, deadlocking cascaded teardown
         if (runtime == null) {
             RuntimeException failure = null;
-            if (disposed.compareAndSet(false, true)) {
-                transitionState(FiberState.UNLOADING);
-                List<Disposable> snapshot;
-                synchronized (lifecycle) {
+            StateChange unloadingChange;
+            List<Disposable> snapshot = List.of();
+            boolean shouldDispose;
+            synchronized (lifecycle) {
+                shouldDispose = disposed.compareAndSet(false, true);
+                if (shouldDispose) {
+                    unloadingChange = transitionStateLocked(FiberState.UNLOADING);
                     snapshot = new ArrayList<>(disposables);
                     disposables.clear();
                     effectMetas.clear();
+                } else {
+                    unloadingChange = null;
                 }
-                for (int i = snapshot.size() - 1; i >= 0; i--) {
-                    try {
-                        snapshot.get(i).dispose();
-                    } catch (RuntimeException e) {
-                        if (failure == null) failure = e;
-                    }
-                }
-                transitionState(FiberState.DISPOSED);
             }
+            if (!shouldDispose) {
+                return CompletableFuture.completedFuture(null);
+            }
+            publishStateChange(unloadingChange);
+            for (int i = snapshot.size() - 1; i >= 0; i--) {
+                try {
+                    snapshot.get(i).dispose();
+                } catch (RuntimeException e) {
+                    if (failure == null) failure = e;
+                }
+            }
+            transitionState(FiberState.DISPOSED);
             return failure != null ? CompletableFuture.failedFuture(failure) : CompletableFuture.completedFuture(null);
         }
         // the plugin lifecycle was registered as an effect on the parent
