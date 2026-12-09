@@ -12,8 +12,7 @@ import java.util.function.Predicate;
  * @param check an optional predicate guarding service availability
  * @param registration the identity of the provision registration across value updates
  */
-public record Impl(
-        String name, Object value, Fiber fiber, Predicate<Object> check, Object registration) {
+public record Impl(String name, Object value, Fiber fiber, Predicate<Object> check, Object registration) {
 
     public Impl(String name, Object value, Fiber fiber, Predicate<Object> check) {
         this(name, value, fiber, check, new Object());
