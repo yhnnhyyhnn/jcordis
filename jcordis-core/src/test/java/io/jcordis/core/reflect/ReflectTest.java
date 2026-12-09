@@ -8,9 +8,9 @@ import io.jcordis.core.fiber.Fiber;
 import io.jcordis.core.service.ServiceKey;
 import io.jcordis.core.util.Disposable;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /** Translates Cordis reflect.spec.ts: context identity, access checks, injection. */
