@@ -1,6 +1,7 @@
 package io.jcordis.loader;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.jcordis.core.context.Context;
 import io.jcordis.core.registry.Plugin;
@@ -8,6 +9,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -297,6 +302,48 @@ class LoaderBasicTest {
         assertThat(fooCalls).hasValue(0);
         assertThat(barCalls).hasValue(0);
         assertThat(quxCalls).hasValue(1);
+    }
+
+    @Test
+    void concurrentUpdateDuringInitialization_shouldApplyAfterInitialLoad() throws Exception {
+        Context root = Context.create();
+        Loader loader = new Loader(root);
+        CountDownLatch initialBodyEntered = new CountDownLatch(1);
+        CountDownLatch releaseInitialBody = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean firstCall = new java.util.concurrent.atomic.AtomicBoolean(true);
+        List<Object> observedConfigs = new CopyOnWriteArrayList<>();
+        loader.mock("foo", (ctx, config) -> {
+            observedConfigs.add(config);
+            if (firstCall.compareAndSet(true, false)) {
+                initialBodyEntered.countDown();
+                try {
+                    if (!releaseInitialBody.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("timed out waiting to release initial plugin body");
+                    }
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("interrupted while waiting for initial plugin body", error);
+                }
+            }
+            return null;
+        });
+
+        EntryOptions initial = entry("a", "foo", "initial");
+        CompletableFuture<String> create = CompletableFuture.supplyAsync(() -> loader.create(initial, null));
+        assertThat(initialBodyEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+        EntryOptions updated = entry("a", "foo", "latest");
+        CompletableFuture<Void> update = CompletableFuture.runAsync(() -> loader.update("a", updated, null));
+        try {
+            assertThatThrownBy(() -> update.get(100, TimeUnit.MILLISECONDS))
+                    .isInstanceOf(TimeoutException.class);
+        } finally {
+            releaseInitialBody.countDown();
+        }
+
+        CompletableFuture.allOf(create, update).join();
+        assertThat(loader.resolve("a").options.config).isEqualTo("latest");
+        assertThat(observedConfigs).containsExactly("initial", "latest");
     }
 
     @Test
