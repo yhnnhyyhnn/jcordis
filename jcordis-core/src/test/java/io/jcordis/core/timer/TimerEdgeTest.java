@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.jcordis.core.context.Context;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -149,6 +152,77 @@ class TimerEdgeTest {
 
         assertThat(calls).as("a disposed throttle never runs again").hasValue(1);
         timer.close();
+    }
+
+    @Test
+    void concurrentDebounceCallsShouldLeaveOnlyOnePendingTask() throws Exception {
+        TimerService timer = new TimerService(Context.create());
+        AtomicInteger calls = new AtomicInteger();
+        TimerService.Timer debounced = timer.debounce(calls::incrementAndGet, 80);
+        int contenders = 24;
+        CountDownLatch ready = new CountDownLatch(contenders);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(contenders);
+        try {
+            for (int i = 0; i < contenders; i++) {
+                executor.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        debounced.run();
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertThat(ready.await(2, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            executor.shutdown();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+            sleep(180);
+
+            assertThat(calls)
+                    .as("concurrent debounce calls cancel all but the last scheduled callback")
+                    .hasValue(1);
+        } finally {
+            executor.shutdownNow();
+            timer.close();
+        }
+    }
+
+    @Test
+    void concurrentInitialThrottleCallsShouldNotAllFireImmediately() throws Exception {
+        TimerService timer = new TimerService(Context.create());
+        AtomicInteger calls = new AtomicInteger();
+        TimerService.Timer throttled = timer.throttle(calls::incrementAndGet, 100, true);
+        int contenders = 24;
+        CountDownLatch ready = new CountDownLatch(contenders);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(contenders);
+        try {
+            for (int i = 0; i < contenders; i++) {
+                executor.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        throttled.run();
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertThat(ready.await(2, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            executor.shutdown();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(calls)
+                    .as("the first throttle window admits only one immediate callback")
+                    .hasValue(1);
+        } finally {
+            executor.shutdownNow();
+            timer.close();
+        }
     }
 
     @Test

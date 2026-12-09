@@ -131,32 +131,54 @@ public class TimerService extends Service {
      */
     private Timer schedule(String label, Trigger trigger) {
         ScheduledFuture<?>[] pending = new ScheduledFuture[1];
+        Object pendingLock = new Object();
         AtomicBoolean isDisposed = new AtomicBoolean(false);
         Disposable dispose = ctx.effect(
                 runner -> EffectResult.of(() -> {
-                    isDisposed.set(true);
-                    if (pending[0] != null) {
-                        pending[0].cancel(true);
+                    synchronized (pendingLock) {
+                        isDisposed.set(true);
+                        ScheduledFuture<?> task = pending[0];
+                        pending[0] = null;
+                        if (task != null) {
+                            task.cancel(true);
+                        }
                     }
                 }),
                 label);
         Runnable wrapper = () -> {
-            // once disposed, the wrapper must never run its callback again —
-            // not even the immediate branch of a throttle whose window has
-            // elapsed (mirrors Cordis #161)
-            if (isDisposed.get()) return;
-            if (pending[0] != null) {
-                pending[0].cancel(true);
+            // Scheduling and cancellation must be one atomic transition:
+            // otherwise concurrent callers can both observe an empty slot,
+            // arm independent tasks, or overwrite the only cancellable handle.
+            Runnable immediate;
+            synchronized (pendingLock) {
+                // once disposed, the wrapper must never run its callback again —
+                // not even the immediate branch of a throttle whose window has
+                // elapsed (mirrors Cordis #161)
+                if (isDisposed.get()) return;
+                ScheduledFuture<?> task = pending[0];
+                pending[0] = null;
+                if (task != null) {
+                    task.cancel(true);
+                }
+                ScheduleResult result = trigger.schedule();
+                pending[0] = result.future();
+                immediate = result.immediate();
             }
-            pending[0] = trigger.schedule();
+            // User callbacks must not execute while holding pendingLock:
+            // they may block, re-enter, or dispose this timer from another thread.
+            if (immediate != null) {
+                immediate.run();
+            }
         };
         return new Timer(wrapper, dispose);
     }
 
+    private record ScheduleResult(ScheduledFuture<?> future, Runnable immediate) {}
+
     /** Scheduling policy of a {@link #schedule} wrapper. */
     @FunctionalInterface
     private interface Trigger {
-        ScheduledFuture<?> schedule();
+        ScheduleResult schedule();
     }
 
     /** Returns a throttled wrapper: at most one call per {@code delay} window. */
@@ -171,19 +193,23 @@ public class TimerService extends Service {
             long last = lastCall.get();
             long elapsed = last == 0 ? Long.MAX_VALUE : now - last;
             if (elapsed >= delay) {
-                execute.run();
-                return null;
+                // Reserve the throttle window before releasing the scheduling
+                // lock; invoke user code afterwards, outside that lock.
+                lastCall.set(now);
+                return new ScheduleResult(null, callback);
             }
             if (!noTrailing) {
-                return scheduler().schedule(execute, delay - elapsed, TimeUnit.MILLISECONDS);
+                return new ScheduleResult(scheduler().schedule(execute, delay - elapsed, TimeUnit.MILLISECONDS), null);
             }
-            return null;
+            return new ScheduleResult(null, null);
         });
     }
 
     /** Returns a debounced wrapper: callbacks fire after {@code delay} of silence. */
     public Timer debounce(Runnable callback, long delay) {
-        return schedule("ctx.debounce()", () -> scheduler().schedule(callback, delay, TimeUnit.MILLISECONDS));
+        return schedule(
+                "ctx.debounce()",
+                () -> new ScheduleResult(scheduler().schedule(callback, delay, TimeUnit.MILLISECONDS), null));
     }
 
     /** Shuts down the scheduler (called on fiber teardown). Idempotent. */

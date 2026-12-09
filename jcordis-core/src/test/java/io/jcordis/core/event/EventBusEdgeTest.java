@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -157,6 +159,48 @@ class EventBusEdgeTest {
         first.dispose();
         root.events().emit(root, "app/dup");
         assertThat(calls).hasValue(3);
+    }
+
+    @Test
+    void onceShouldDisposeRegistrationWhenDispatchWinsRegistrationReturnRace() throws Exception {
+        Context root = Context.create();
+        CountDownLatch listenerEntered = new CountDownLatch(1);
+        CountDownLatch releaseListener = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+
+        Thread emitter = new Thread(() -> {
+            while (listenerEntered.getCount() != 0) {
+                root.events().emit(root, "once/race");
+                Thread.yield();
+            }
+            try {
+                releaseListener.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        emitter.start();
+
+        root.once("once/race", (thisArg, args) -> {
+            calls.incrementAndGet();
+            listenerEntered.countDown();
+            try {
+                releaseListener.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        });
+
+        assertThat(listenerEntered.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(root.events().hookCounts())
+                .as("the one-shot registration is removed even when dispatch beats ref publication")
+                .doesNotContainKey("once/race");
+        releaseListener.countDown();
+        emitter.join(2_000);
+
+        assertThat(emitter.isAlive()).isFalse();
+        assertThat(calls).hasValue(1);
     }
 
     @Test
