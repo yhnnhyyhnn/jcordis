@@ -87,8 +87,7 @@ public final class ReflectService {
     private void declareProperty(String name, String kind) {
         props.compute(name, (key, declared) -> {
             if (declared != null && !declared.equals(kind)) {
-                throw new IllegalStateException(
-                        "property \"" + name + "\" is already declared as " + declared);
+                throw new IllegalStateException("property \"" + name + "\" is already declared as " + declared);
             }
             return kind;
         });
