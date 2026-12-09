@@ -44,8 +44,16 @@ public final class EntryGroup {
     public void remove(String id) {
         Entry entry;
         synchronized (tree.mutationLock()) {
-            entry = tree.store.remove(id);
+            entry = removeEntry(id);
         }
+        disposeRemoved(entry);
+    }
+
+    Entry removeEntry(String id) {
+        return tree.store.remove(id);
+    }
+
+    void disposeRemoved(Entry entry) {
         if (entry == null) return;
         // Unregister before disposing: the loader's `internal/plugin` handler
         // distinguishes "removed by the loader" from "disposed itself" by
