@@ -118,12 +118,14 @@ public abstract class EntryTree {
     }
 
     public EntryGroup resolveGroup(String id) {
-        if (id == null) return root;
-        Entry entry = resolve(id);
-        if (entry.subgroup == null) {
-            throw new IllegalArgumentException("entry " + id + " is not a group");
+        synchronized (mutationLock) {
+            if (id == null) return root;
+            Entry entry = resolve(id);
+            if (entry.subgroup == null) {
+                throw new IllegalArgumentException("entry " + id + " is not a group");
+            }
+            return entry.subgroup;
         }
-        return entry.subgroup;
     }
 
     /** Executes a tree command (command pattern). */
