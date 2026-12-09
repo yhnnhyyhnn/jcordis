@@ -163,7 +163,6 @@ class FiberLifecycleConcurrencyTest {
         fiber.disposeAsync().join();
     }
 
-
     @Test
     void concurrentDependencyChecks_shouldNotPublishAnOlderProviderAfterANewerOne() {
         Context ctx = Context.create();
