@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.jcordis.core.context.Context;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -90,4 +92,46 @@ class CrossTreeMoveTest {
                 .isNotNull();
         assertThat(leaf.id()).isEqualTo("inner:leaf");
     }
+
+    @Test
+    void concurrentMovesIntoTheSameSubtree_shouldNotOverwriteAnExistingEntry() {
+        Context root = Context.create();
+        Loader loader = new Loader(root);
+        loader.mock("demo", (ctx, cfg) -> null);
+        loader.create(group("g1", List.of(entry("same", "demo"))), null);
+        loader.create(group("g2", List.of(entry("same", "demo"))), null);
+        loader.create(group("target", List.of()), null);
+
+        CyclicBarrier start = new CyclicBarrier(2);
+        CompletableFuture<Boolean> first = CompletableFuture.supplyAsync(() -> {
+            try {
+                start.await();
+                loader.transfer("g1:same", "target");
+                return true;
+            } catch (IllegalArgumentException collision) {
+                return false;
+            } catch (Exception error) {
+                throw new RuntimeException(error);
+            }
+        });
+        CompletableFuture<Boolean> second = CompletableFuture.supplyAsync(() -> {
+            try {
+                start.await();
+                loader.transfer("g2:same", "target");
+                return true;
+            } catch (IllegalArgumentException collision) {
+                return false;
+            } catch (Exception error) {
+                throw new RuntimeException(error);
+            }
+        });
+
+        assertThat(List.of(first.join(), second.join())).containsExactlyInAnyOrder(true, false);
+        Entry moved = loader.resolve("target:same");
+        assertThat(moved.parent).isSameAs(loader.resolveGroup("target"));
+        boolean firstSourceRetained = loader.resolve("g1").subtree.store.containsKey("same");
+        boolean secondSourceRetained = loader.resolve("g2").subtree.store.containsKey("same");
+        assertThat(firstSourceRetained).isNotEqualTo(secondSourceRetained);
+    }
+
 }
