@@ -149,6 +149,7 @@ public class TimerService extends Service {
             // Scheduling and cancellation must be one atomic transition:
             // otherwise concurrent callers can both observe an empty slot,
             // arm independent tasks, or overwrite the only cancellable handle.
+            Runnable immediate;
             synchronized (pendingLock) {
                 // once disposed, the wrapper must never run its callback again —
                 // not even the immediate branch of a throttle whose window has
@@ -159,16 +160,25 @@ public class TimerService extends Service {
                 if (task != null) {
                     task.cancel(true);
                 }
-                pending[0] = trigger.schedule();
+                ScheduleResult result = trigger.schedule();
+                pending[0] = result.future();
+                immediate = result.immediate();
+            }
+            // User callbacks must not execute while holding pendingLock:
+            // they may block, re-enter, or dispose this timer from another thread.
+            if (immediate != null) {
+                immediate.run();
             }
         };
         return new Timer(wrapper, dispose);
     }
 
+    private record ScheduleResult(ScheduledFuture<?> future, Runnable immediate) {}
+
     /** Scheduling policy of a {@link #schedule} wrapper. */
     @FunctionalInterface
     private interface Trigger {
-        ScheduledFuture<?> schedule();
+        ScheduleResult schedule();
     }
 
     /** Returns a throttled wrapper: at most one call per {@code delay} window. */
@@ -183,19 +193,24 @@ public class TimerService extends Service {
             long last = lastCall.get();
             long elapsed = last == 0 ? Long.MAX_VALUE : now - last;
             if (elapsed >= delay) {
-                execute.run();
-                return null;
+                // Reserve the throttle window before releasing the scheduling
+                // lock; invoke user code afterwards, outside that lock.
+                lastCall.set(now);
+                return new ScheduleResult(null, callback);
             }
             if (!noTrailing) {
-                return scheduler().schedule(execute, delay - elapsed, TimeUnit.MILLISECONDS);
+                return new ScheduleResult(
+                        scheduler().schedule(execute, delay - elapsed, TimeUnit.MILLISECONDS), null);
             }
-            return null;
+            return new ScheduleResult(null, null);
         });
     }
 
     /** Returns a debounced wrapper: callbacks fire after {@code delay} of silence. */
     public Timer debounce(Runnable callback, long delay) {
-        return schedule("ctx.debounce()", () -> scheduler().schedule(callback, delay, TimeUnit.MILLISECONDS));
+        return schedule(
+                "ctx.debounce()",
+                () -> new ScheduleResult(scheduler().schedule(callback, delay, TimeUnit.MILLISECONDS), null));
     }
 
     /** Shuts down the scheduler (called on fiber teardown). Idempotent. */
