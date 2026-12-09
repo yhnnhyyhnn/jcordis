@@ -287,6 +287,7 @@ public final class FiberImpl implements Fiber {
 
     @Override
     public void update(Object config, boolean noSave) {
+        assertActive();
         enqueueTransition(() -> {
             assertActive();
             // the update hooks assume a loaded body, so an unloaded fiber
