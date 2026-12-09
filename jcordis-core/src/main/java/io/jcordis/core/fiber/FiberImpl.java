@@ -502,29 +502,33 @@ public final class FiberImpl implements Fiber {
 
     @Override
     public void checkImpl(String name) {
-        synchronized (dependencyMonitor) {
-            // Keep lookup, availability evaluation, and cache publication in
-            // one critical section. Otherwise an older notification can pause
-            // in its predicate, let a newer notification publish a replacement,
-            // then overwrite that replacement with its stale Impl.
+        while (true) {
             Impl impl = ctx.reflect().getImpl(name, true, ctx);
-            if (impl == null) {
-                store.remove(name);
-                return;
-            }
-            if (impl.check() != null) {
+            boolean available = impl != null;
+            if (available && impl.check() != null) {
                 try {
-                    if (!impl.check().test(impl.value())) {
-                        store.remove(name);
-                        return;
-                    }
+                    available = impl.check().test(impl.value());
                 } catch (Throwable error) {
                     impl.fiber().ctx().logger().error(error);
-                    store.remove(name);
-                    return;
+                    available = false;
                 }
             }
-            store.put(name, impl);
+
+            synchronized (dependencyMonitor) {
+                // A predicate may take time while another notification replaces
+                // the provider. Publish only if the registry still points at
+                // the exact Impl we checked; otherwise retry against the latest
+                // provider instead of letting an older check overwrite it.
+                if (ctx.reflect().getImpl(name, true, ctx) != impl) {
+                    continue;
+                }
+                if (available) {
+                    store.put(name, impl);
+                } else {
+                    store.remove(name);
+                }
+                return;
+            }
         }
     }
 
