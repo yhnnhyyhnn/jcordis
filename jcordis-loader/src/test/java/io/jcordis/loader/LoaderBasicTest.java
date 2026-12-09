@@ -340,8 +340,7 @@ class LoaderBasicTest {
         });
         assertThat(updateStarted.await(5, TimeUnit.SECONDS)).isTrue();
         try {
-            assertThatThrownBy(() -> update.get(100, TimeUnit.MILLISECONDS))
-                    .isInstanceOf(TimeoutException.class);
+            assertThatThrownBy(() -> update.get(100, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
         } finally {
             releaseInitialBody.countDown();
         }
