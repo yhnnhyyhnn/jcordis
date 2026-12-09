@@ -79,6 +79,21 @@ public final class ReflectService {
         return key != null ? key : ServiceKey.of(name);
     }
 
+    /**
+     * Atomically reserves a property name for either a service or an accessor.
+     * ConcurrentHashMap.compute serializes declarations of the same name, so
+     * provide() and mixin() cannot both pass a check-then-put race.
+     */
+    private void declareProperty(String name, String kind) {
+        props.compute(name, (key, declared) -> {
+            if (declared != null && !declared.equals(kind)) {
+                throw new IllegalStateException(
+                        "property \"" + name + "\" is already declared as " + declared);
+            }
+            return kind;
+        });
+    }
+
     /** Registers a service, returning a disposable that unregisters it. */
     public Disposable provide(String name, Object value, Context source) {
         return provide(name, value, source, null);
@@ -94,15 +109,10 @@ public final class ReflectService {
         return source.fiber()
                 .effect(
                         runner -> {
-                            // a name declared as something else (an accessor)
-                            // cannot double as a service (mirrors Cordis's
-                            // props guard in provide)
-                            String declared = props.get(name);
-                            if (declared != null && !declared.equals("service")) {
-                                throw new IllegalStateException(
-                                        "property \"" + name + "\" is already declared as " + declared);
-                            }
-                            props.put(name, "service");
+                            // A name declared as an accessor cannot double as
+                            // a service. The per-key compute is atomic against
+                            // concurrent mixin() declarations.
+                            declareProperty(name, "service");
                             ServiceKey<?> key = implKey(name, source);
                             Impl impl = new Impl(name, value, source.fiber(), check);
                             // atomic compare-and-set: concurrent provides of the
@@ -162,13 +172,9 @@ public final class ReflectService {
     /** Declares mixin accessor keys for a service. */
     public void mixin(String source, List<String> keys) {
         for (String key : keys) {
-            // a name already declared as a service cannot double as an
-            // accessor (mirrors Cordis's props guard)
-            String declared = props.get(key);
-            if (declared != null && !declared.equals("accessor")) {
-                throw new IllegalStateException("property \"" + key + "\" is already declared as " + declared);
-            }
-            props.put(key, "accessor");
+            // A name already declared as a service cannot double as an
+            // accessor. This is atomic against concurrent provide() calls.
+            declareProperty(key, "accessor");
         }
     }
 }
