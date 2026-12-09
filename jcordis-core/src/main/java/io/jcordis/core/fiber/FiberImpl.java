@@ -76,8 +76,10 @@ public final class FiberImpl implements Fiber {
      * code, events, or disposables are invoked.
      */
     private final Object transitionMonitor = new Object();
+
     private final ArrayDeque<TransitionTask> transitionQueue = new ArrayDeque<>();
     private boolean drainingTransitions;
+    private Thread transitionDrainer;
     private boolean refreshQueued;
 
     private record TransitionTask(Runnable action, CompletableFuture<Void> completion) {}
@@ -562,14 +564,32 @@ public final class FiberImpl implements Fiber {
     private CompletableFuture<Void> enqueueTransition(Runnable action) {
         CompletableFuture<Void> completion = new CompletableFuture<>();
         boolean drain;
+        boolean reentrant;
         synchronized (transitionMonitor) {
-            transitionQueue.addLast(new TransitionTask(action, completion));
-            drain = !drainingTransitions;
-            if (drain) {
-                drainingTransitions = true;
+            reentrant = drainingTransitions && transitionDrainer == Thread.currentThread();
+            if (!reentrant) {
+                transitionQueue.addLast(new TransitionTask(action, completion));
+                drain = !drainingTransitions;
+                if (drain) {
+                    drainingTransitions = true;
+                    transitionDrainer = Thread.currentThread();
+                }
+            } else {
+                drain = false;
             }
         }
-        if (drain) {
+        if (reentrant) {
+            // A callback running on the drainer may synchronously call
+            // restart()/refresh() and wait for its future. Execute that
+            // nested command inline; queuing it behind the current callback
+            // would make join() self-deadlock the only drainer thread.
+            try {
+                action.run();
+                completion.complete(null);
+            } catch (Throwable failure) {
+                completion.completeExceptionally(failure);
+            }
+        } else if (drain) {
             drainTransitions();
         }
         return completion;
@@ -582,6 +602,7 @@ public final class FiberImpl implements Fiber {
                 task = transitionQueue.pollFirst();
                 if (task == null) {
                     drainingTransitions = false;
+                    transitionDrainer = null;
                     return;
                 }
             }
@@ -683,8 +704,8 @@ public final class FiberImpl implements Fiber {
                 CompletableFuture<Void> completion = new CompletableFuture<>();
                 inertia = completion;
                 future.whenComplete((value, failure) -> {
-                    CompletableFuture<Void> commit = enqueueTransition(
-                            () -> completeAsyncLoad(loadEpoch, value, failure));
+                    CompletableFuture<Void> commit =
+                            enqueueTransition(() -> completeAsyncLoad(loadEpoch, value, failure));
                     commit.whenComplete((ignored, commitFailure) -> {
                         if (commitFailure == null) {
                             completion.complete(null);

@@ -202,6 +202,9 @@ class LoaderBasicTest {
         loader.await();
 
         // once a's load settles, 'loader' is re-notified and b resolves
+        assertThat(loader.expectFiber("b").localValue("loader"))
+                .as("loader service becomes available after all tasks settle")
+                .isSameAs(loader);
         assertThat(bCalls).as("b loads after tasks settle").hasValue(1);
     }
 
