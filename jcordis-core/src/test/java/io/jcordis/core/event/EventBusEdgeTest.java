@@ -6,9 +6,9 @@ import io.jcordis.core.context.Context;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -160,7 +160,6 @@ class EventBusEdgeTest {
         root.events().emit(root, "app/dup");
         assertThat(calls).hasValue(3);
     }
-
 
     @Test
     void onceShouldDisposeRegistrationWhenDispatchWinsRegistrationReturnRace() throws Exception {
