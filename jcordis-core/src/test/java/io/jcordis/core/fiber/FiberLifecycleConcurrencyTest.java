@@ -163,6 +163,43 @@ class FiberLifecycleConcurrencyTest {
         fiber.disposeAsync().join();
     }
 
+
+    @Test
+    void concurrentDependencyChecks_shouldNotPublishAnOlderProviderAfterANewerOne() {
+        Context ctx = Context.create();
+        CountDownLatch staleCheckEntered = new CountDownLatch(1);
+        CountDownLatch releaseStaleCheck = new CountDownLatch(1);
+        AtomicBoolean blockNextCheck = new AtomicBoolean(false);
+
+        ctx.reflect().provide("versioned", "old", ctx, ignored -> {
+            if (blockNextCheck.compareAndSet(true, false)) {
+                staleCheckEntered.countDown();
+                await(releaseStaleCheck, "stale dependency check");
+            }
+            return true;
+        });
+        Fiber fiber = ctx.inject(List.of("versioned"), (c, config) -> null);
+        assertThat(fiber.localValue("versioned")).isEqualTo("old");
+
+        blockNextCheck.set(true);
+        CompletableFuture<Void> staleCheck = CompletableFuture.runAsync(() -> fiber.checkImpl("versioned"));
+        try {
+            assertThat(await(staleCheckEntered)).isTrue();
+            ctx.reflect().set("versioned", "new", ctx);
+            CompletableFuture<Void> latestCheck =
+                    CompletableFuture.runAsync(() -> fiber.checkImpl("versioned"));
+            releaseStaleCheck.countDown();
+            CompletableFuture.allOf(staleCheck, latestCheck).join();
+
+            assertThat(fiber.localValue("versioned"))
+                    .as("a stale check must not overwrite the latest provider snapshot")
+                    .isEqualTo("new");
+        } finally {
+            releaseStaleCheck.countDown();
+            fiber.disposeAsync().join();
+        }
+    }
+
     @Test
     void restartRacingWithDependencyInvalidation_shouldSettleToPending() {
         Context ctx = Context.create();
