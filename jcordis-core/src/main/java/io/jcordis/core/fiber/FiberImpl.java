@@ -53,6 +53,8 @@ public final class FiberImpl implements Fiber {
      * writes and refresh() reads must be safe.
      */
     private final Map<String, Impl> store = new ConcurrentHashMap<>();
+    /** Serializes provider lookup, availability checks, and cache publication. */
+    private final Object dependencyMonitor = new Object();
     /** Services this fiber provides (registered/unregistered with the impl). */
     private final List<Impl> provisions = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -500,24 +502,34 @@ public final class FiberImpl implements Fiber {
 
     @Override
     public void checkImpl(String name) {
-        Impl impl = ctx.reflect().getImpl(name, true, ctx);
-        if (impl == null) {
-            store.remove(name);
-            return;
-        }
-        if (impl.check() != null) {
-            try {
-                if (!impl.check().test(impl.value())) {
-                    store.remove(name);
-                    return;
+        while (true) {
+            Impl impl = ctx.reflect().getImpl(name, true, ctx);
+            boolean available = impl != null;
+            if (available && impl.check() != null) {
+                try {
+                    available = impl.check().test(impl.value());
+                } catch (Throwable error) {
+                    impl.fiber().ctx().logger().error(error);
+                    available = false;
                 }
-            } catch (Throwable error) {
-                impl.fiber().ctx().logger().error(error);
-                store.remove(name);
+            }
+
+            synchronized (dependencyMonitor) {
+                // A predicate may take time while another notification replaces
+                // the provider. Publish only if the registry still points at
+                // the exact Impl we checked; otherwise retry against the latest
+                // provider instead of letting an older check overwrite it.
+                if (ctx.reflect().getImpl(name, true, ctx) != impl) {
+                    continue;
+                }
+                if (available) {
+                    store.put(name, impl);
+                } else {
+                    store.remove(name);
+                }
                 return;
             }
         }
-        store.put(name, impl);
     }
 
     @Override
