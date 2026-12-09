@@ -515,19 +515,19 @@ public final class FiberImpl implements Fiber {
             }
 
             synchronized (dependencyMonitor) {
-                // A predicate may take time while another notification replaces
-                // the provider. Publish only if the registry still points at
-                // the exact Impl we checked; otherwise retry against the latest
-                // provider instead of letting an older check overwrite it.
-                if (ctx.reflect().getImpl(name, true, ctx) != impl) {
-                    continue;
+                // The registry entry must stay stable through cache publication.
+                // A separate get-then-put check still has a TOCTOU window because
+                // ReflectService updates its ConcurrentHashMap independently.
+                boolean published = ctx.reflect().publishIfCurrent(name, ctx, impl, () -> {
+                    if (available) {
+                        store.put(name, impl);
+                    } else {
+                        store.remove(name);
+                    }
+                });
+                if (published) {
+                    return;
                 }
-                if (available) {
-                    store.put(name, impl);
-                } else {
-                    store.remove(name);
-                }
-                return;
             }
         }
     }
