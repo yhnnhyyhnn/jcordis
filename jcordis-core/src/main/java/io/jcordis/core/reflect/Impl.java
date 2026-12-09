@@ -10,10 +10,16 @@ import java.util.function.Predicate;
  * @param value the service value (mutable via {@link #withValue})
  * @param fiber the fiber that provided the service
  * @param check an optional predicate guarding service availability
+ * @param registration the identity of the provision registration across value updates
  */
-public record Impl(String name, Object value, Fiber fiber, Predicate<Object> check) {
+public record Impl(
+        String name, Object value, Fiber fiber, Predicate<Object> check, Object registration) {
+
+    public Impl(String name, Object value, Fiber fiber, Predicate<Object> check) {
+        this(name, value, fiber, check, new Object());
+    }
 
     public Impl withValue(Object value) {
-        return new Impl(name, value, fiber, check);
+        return new Impl(name, value, fiber, check, registration);
     }
 }
