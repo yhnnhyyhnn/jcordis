@@ -72,6 +72,32 @@ class ReflectTest {
     }
 
     @Test
+    void settingAProvidedServiceShouldUpdateInjectedSnapshotWithoutReloadingBody() {
+        Context root = Context.create();
+        root.provide("foo", "before");
+        java.util.concurrent.atomic.AtomicInteger bodyRuns = new java.util.concurrent.atomic.AtomicInteger();
+        Fiber consumer = root.inject(List.of("foo"), (ctx, config) -> {
+            bodyRuns.incrementAndGet();
+            return null;
+        });
+        consumer.await().join();
+
+        assertThat(consumer.localValue("foo")).isEqualTo("before");
+        assertThat(bodyRuns).hasValue(1);
+
+        root.set("foo", "after");
+
+        assertThat(consumer.localValue("foo"))
+                .as("set must publish the replacement Impl into the consumer cache")
+                .isEqualTo("after");
+        assertThat(bodyRuns)
+                .as("changing a service value must not restart consumers when the provider is unchanged")
+                .hasValue(1);
+
+        consumer.disposeAsync().join();
+    }
+
+    @Test
     void settingAProvidedServiceShouldNotPreventDisposal() {
         Context root = Context.create();
         Disposable registration = root.provide("foo", "before");
