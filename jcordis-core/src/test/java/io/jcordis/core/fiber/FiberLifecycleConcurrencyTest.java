@@ -179,7 +179,7 @@ class FiberLifecycleConcurrencyTest {
             return true;
         });
         Fiber fiber = ctx.inject(List.of("versioned"), (c, config) -> null);
-        assertThat(fiber.ctx().<Object>get("versioned")).isEqualTo("old");
+        assertThat(fiber.localValue("versioned")).isEqualTo("old");
 
         blockNextCheck.set(true);
         CompletableFuture<Void> staleCheck = CompletableFuture.runAsync(() -> fiber.checkImpl("versioned"));
@@ -191,7 +191,7 @@ class FiberLifecycleConcurrencyTest {
             releaseStaleCheck.countDown();
             CompletableFuture.allOf(staleCheck, latestCheck).join();
 
-            assertThat(fiber.ctx().<Object>get("versioned"))
+            assertThat(fiber.localValue("versioned"))
                     .as("a stale check must not overwrite the latest provider snapshot")
                     .isEqualTo("new");
         } finally {
