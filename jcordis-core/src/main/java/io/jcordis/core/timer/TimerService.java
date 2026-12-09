@@ -131,24 +131,36 @@ public class TimerService extends Service {
      */
     private Timer schedule(String label, Trigger trigger) {
         ScheduledFuture<?>[] pending = new ScheduledFuture[1];
+        Object pendingLock = new Object();
         AtomicBoolean isDisposed = new AtomicBoolean(false);
         Disposable dispose = ctx.effect(
                 runner -> EffectResult.of(() -> {
-                    isDisposed.set(true);
-                    if (pending[0] != null) {
-                        pending[0].cancel(true);
+                    synchronized (pendingLock) {
+                        isDisposed.set(true);
+                        ScheduledFuture<?> task = pending[0];
+                        pending[0] = null;
+                        if (task != null) {
+                            task.cancel(true);
+                        }
                     }
                 }),
                 label);
         Runnable wrapper = () -> {
-            // once disposed, the wrapper must never run its callback again —
-            // not even the immediate branch of a throttle whose window has
-            // elapsed (mirrors Cordis #161)
-            if (isDisposed.get()) return;
-            if (pending[0] != null) {
-                pending[0].cancel(true);
+            // Scheduling and cancellation must be one atomic transition:
+            // otherwise concurrent callers can both observe an empty slot,
+            // arm independent tasks, or overwrite the only cancellable handle.
+            synchronized (pendingLock) {
+                // once disposed, the wrapper must never run its callback again —
+                // not even the immediate branch of a throttle whose window has
+                // elapsed (mirrors Cordis #161)
+                if (isDisposed.get()) return;
+                ScheduledFuture<?> task = pending[0];
+                pending[0] = null;
+                if (task != null) {
+                    task.cancel(true);
+                }
+                pending[0] = trigger.schedule();
             }
-            pending[0] = trigger.schedule();
         };
         return new Timer(wrapper, dispose);
     }
