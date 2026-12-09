@@ -61,5 +61,9 @@ class TreeConcurrencyTest {
         // any data-corruption exception (CME / IndexOutOfBounds / AIOOBE)
         // fails the test; logical not-found races are expected
         assertThat(failure).hasValue(null);
+        for (Entry entry : loader.entries()) {
+            assertThat(entry.parent).isNotNull();
+            assertThat(entry.parent.tree.store.get(entry.options.id)).isSameAs(entry);
+        }
     }
 }
