@@ -217,10 +217,13 @@ class FiberLifecycleConcurrencyTest {
         });
 
         assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
-        CompletableFuture<?> restart = CompletableFuture.runAsync(() -> fiber.restart().join());
+        CompletableFuture<?> restart =
+                CompletableFuture.runAsync(() -> fiber.restart().join());
 
         try {
-            assertThat(await(unloadEntered)).as("restart began unloading old body").isTrue();
+            assertThat(await(unloadEntered))
+                    .as("restart began unloading old body")
+                    .isTrue();
             ready.set(false);
             ctx.reflect().notify(List.of("gated"), ctx);
         } finally {
@@ -233,7 +236,9 @@ class FiberLifecycleConcurrencyTest {
         assertThat(fiber.state())
                 .as("a stale restart transition must not load after dependency invalidation")
                 .isEqualTo(FiberState.PENDING);
-        assertThat(bodyRuns).as("unavailable dependency must not execute the body again").hasValue(1);
+        assertThat(bodyRuns)
+                .as("unavailable dependency must not execute the body again")
+                .hasValue(1);
         fiber.disposeAsync().join();
     }
 
