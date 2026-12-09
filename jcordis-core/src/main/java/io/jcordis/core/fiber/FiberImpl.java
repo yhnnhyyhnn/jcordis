@@ -514,12 +514,13 @@ public final class FiberImpl implements Fiber {
                 }
             }
 
+            boolean dependencyAvailable = available;
             synchronized (dependencyMonitor) {
                 // The registry entry must stay stable through cache publication.
                 // A separate get-then-put check still has a TOCTOU window because
                 // ReflectService updates its ConcurrentHashMap independently.
                 boolean published = ctx.reflect().publishIfCurrent(name, ctx, impl, () -> {
-                    if (available) {
+                    if (dependencyAvailable) {
                         store.put(name, impl);
                     } else {
                         store.remove(name);
