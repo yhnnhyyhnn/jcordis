@@ -123,7 +123,6 @@ class FiberLifecycleConcurrencyTest {
                 .hasValue(1);
     }
 
-
     @Test
     void simultaneousDependencyNotifications_shouldActivateFiberOnce() {
         Context ctx = Context.create();
