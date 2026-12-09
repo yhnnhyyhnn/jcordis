@@ -111,7 +111,7 @@ public abstract class EntryTree {
             }
             Entry entry = tree.store.get(parts[parts.length - 1]);
             if (entry == null) {
-                throw new IllegalArgumentException(\"cannot resolve entry \" + id);
+                throw new IllegalArgumentException("cannot resolve entry " + id);
             }
             return entry;
         }
