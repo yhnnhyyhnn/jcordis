@@ -22,28 +22,35 @@ public final class EntryGroup {
 
     /** Creates or updates the entry for the given options, returning its id. */
     public String create(EntryOptions options) {
-        String id = tree.ensureId(options);
-        Entry entry = tree.store.computeIfAbsent(id, key -> new Entry(this));
-        entry.parent = this;
-        // expressions expand once, on entering the tree (resolved-data model)
+        Entry entry;
+        synchronized (tree.mutationLock()) {
+            String id = tree.ensureId(options);
+            entry = tree.store.computeIfAbsent(id, key -> new Entry(this));
+            entry.parent = this;
+        }
+        // expressions and plugin callbacks run outside the structural lock.
         entry.update(
                 io.jcordis.loader.expr.OptionsEval.apply(options, tree.loader().evalScope()), true, true);
         return entry.id();
     }
 
     public void unlink(EntryOptions options) {
-        data.remove(options);
+        synchronized (tree.mutationLock()) {
+            data.remove(options);
+        }
     }
 
     /** Removes the entry by id, disposing its fiber and clearing the store. */
     public void remove(String id) {
-        Entry entry = tree.store.get(id);
+        Entry entry;
+        synchronized (tree.mutationLock()) {
+            entry = tree.store.remove(id);
+        }
         if (entry == null) return;
         // Unregister before disposing: the loader's `internal/plugin` handler
         // distinguishes "removed by the loader" from "disposed itself" by
         // checking whether the entry is still in the store (mirrors Cordis's
         // `EntryGroup.remove`)
-        tree.store.remove(id);
         if (entry.fiber != null) {
             entry.fiber.disposeAsync().join();
         }
@@ -64,9 +71,12 @@ public final class EntryGroup {
 
     /** Applies a new config list, creating/removing inner entries. */
     public void update(List<EntryOptions> config) {
-        List<EntryOptions> oldConfig = new ArrayList<>(data);
-        data.clear();
-        data.addAll(config);
+        List<EntryOptions> oldConfig;
+        synchronized (tree.mutationLock()) {
+            oldConfig = new ArrayList<>(data);
+            data.clear();
+            data.addAll(config);
+        }
         java.util.Map<String, EntryOptions> oldMap = new java.util.HashMap<>();
         for (EntryOptions options : oldConfig) {
             if (options.id != null) {
@@ -95,7 +105,10 @@ public final class EntryGroup {
                 // `create(...).catch(error => ctx.logger.error(error))`)
                 try {
                     EntryOptions options = newMap.get(id);
-                    Entry entry = tree.store.get(id);
+                    Entry entry;
+                    synchronized (tree.mutationLock()) {
+                        entry = tree.store.get(id);
+                    }
                     if (entry != null) {
                         // existing entry: replace options in full, restart only on config change
                         entry.update(
