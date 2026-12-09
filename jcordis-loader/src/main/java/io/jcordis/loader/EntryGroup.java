@@ -23,12 +23,21 @@ public final class EntryGroup {
     /** Creates or updates the entry for the given options, returning its id. */
     public String create(EntryOptions options) {
         Entry entry;
+        boolean created = false;
         synchronized (tree.mutationLock()) {
             String id = tree.ensureId(options);
-            entry = tree.store.computeIfAbsent(id, key -> new Entry(this));
+            entry = tree.store.get(id);
+            if (entry == null) {
+                entry = new Entry(this);
+                tree.store.put(id, entry);
+                created = true;
+            }
             entry.parent = this;
         }
-        // expressions and plugin callbacks run outside the structural lock.
+        // Entry-init listeners and plugin callbacks run outside the structural lock.
+        if (created) {
+            tree.loader().emitEntryInit(entry);
+        }
         entry.update(
                 io.jcordis.loader.expr.OptionsEval.apply(options, tree.loader().evalScope()), true, true);
         return entry.id();
