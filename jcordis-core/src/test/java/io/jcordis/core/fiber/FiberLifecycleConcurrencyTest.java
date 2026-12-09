@@ -1,6 +1,7 @@
 package io.jcordis.core.fiber;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.jcordis.core.context.Context;
 import io.jcordis.core.util.Disposable;
@@ -48,7 +49,7 @@ class FiberLifecycleConcurrencyTest {
             allowRunnerToReturn.countDown();
         }
 
-        registration.join();
+        assertThatThrownBy(registration::join).hasCauseInstanceOf(CordisError.class);
 
         assertThat(disposeCalls)
                 .as("resource returned after Fiber teardown is disposed immediately")
