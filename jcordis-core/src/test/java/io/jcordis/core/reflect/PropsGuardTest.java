@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.jcordis.core.context.Context;
 import io.jcordis.core.service.ServiceKey;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -41,6 +43,45 @@ class PropsGuardTest {
         root.reflect().mixin("svc", java.util.List.of("foo", "bar"));
         assertThatCode(() -> root.reflect().mixin("svc", java.util.List.of("foo")))
                 .doesNotThrowAnyException();
+    }
+
+    @Test
+    void concurrentProvideAndMixinShouldNotDeclareTheSameName() throws Exception {
+        for (int attempt = 0; attempt < 32; attempt++) {
+            Context root = Context.create();
+            CountDownLatch start = new CountDownLatch(1);
+
+            CompletableFuture<Boolean> provide = CompletableFuture.supplyAsync(() -> {
+                await(start);
+                try {
+                    root.provide("shared", new Object());
+                    return true;
+                } catch (IllegalStateException exception) {
+                    return false;
+                }
+            });
+            CompletableFuture<Boolean> mixin = CompletableFuture.supplyAsync(() -> {
+                await(start);
+                try {
+                    root.mixin("svc", java.util.List.of("shared"));
+                    return true;
+                } catch (IllegalStateException exception) {
+                    return false;
+                }
+            });
+
+            start.countDown();
+            assertThat(provide.join()).isNotEqualTo(mixin.join());
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while waiting to start race", exception);
+        }
     }
 
     @Test
