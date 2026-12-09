@@ -197,6 +197,46 @@ class FiberLifecycleConcurrencyTest {
         fiber.disposeAsync().join();
     }
 
+    @Test
+    void restartOverlappingDependencyInvalidation_shouldNotReloadUnavailableBody() {
+        Context ctx = Context.create();
+        AtomicBoolean ready = new AtomicBoolean(true);
+        AtomicInteger bodyRuns = new AtomicInteger();
+        CountDownLatch unloadEntered = new CountDownLatch(1);
+        CountDownLatch allowUnloadToFinish = new CountDownLatch(1);
+
+        ctx.reflect().provide("gated", "value", ctx, ignored -> ready.get());
+        Fiber fiber = ctx.inject(List.of("gated"), (c, config) -> {
+            if (bodyRuns.incrementAndGet() == 1) {
+                return (Disposable) () -> {
+                    unloadEntered.countDown();
+                    await(allowUnloadToFinish);
+                };
+            }
+            return null;
+        });
+
+        assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
+        CompletableFuture<?> restart = CompletableFuture.runAsync(() -> fiber.restart().join());
+
+        try {
+            assertThat(await(unloadEntered)).as("restart began unloading old body").isTrue();
+            ready.set(false);
+            ctx.reflect().notify(List.of("gated"), ctx);
+        } finally {
+            allowUnloadToFinish.countDown();
+        }
+
+        restart.join();
+        fiber.await().join();
+
+        assertThat(fiber.state())
+                .as("a stale restart transition must not load after dependency invalidation")
+                .isEqualTo(FiberState.PENDING);
+        assertThat(bodyRuns).as("unavailable dependency must not execute the body again").hasValue(1);
+        fiber.disposeAsync().join();
+    }
+
     private static void await(CyclicBarrier barrier, String description) {
         try {
             barrier.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
