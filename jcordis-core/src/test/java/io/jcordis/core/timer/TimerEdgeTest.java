@@ -154,7 +154,6 @@ class TimerEdgeTest {
         timer.close();
     }
 
-
     @Test
     void concurrentDebounceCallsShouldLeaveOnlyOnePendingTask() throws Exception {
         TimerService timer = new TimerService(Context.create());
