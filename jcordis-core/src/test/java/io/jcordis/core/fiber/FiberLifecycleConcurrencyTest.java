@@ -6,9 +6,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.jcordis.core.context.Context;
 import io.jcordis.core.util.Disposable;
 import java.util.concurrent.CompletableFuture;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -30,14 +32,13 @@ class FiberLifecycleConcurrencyTest {
         CountDownLatch allowRunnerToReturn = new CountDownLatch(1);
         AtomicInteger disposeCalls = new AtomicInteger();
 
-        CompletableFuture<Disposable> registration = CompletableFuture.supplyAsync(() ->
-                ctx.effect(
-                        runner -> {
-                            runnerEntered.countDown();
-                            await(allowRunnerToReturn);
-                            return EffectResult.of(disposeCalls::incrementAndGet);
-                        },
-                        "blocked-effect"));
+        CompletableFuture<Disposable> registration = CompletableFuture.supplyAsync(() -> ctx.effect(
+                runner -> {
+                    runnerEntered.countDown();
+                    await(allowRunnerToReturn);
+                    return EffectResult.of(disposeCalls::incrementAndGet);
+                },
+                "blocked-effect"));
 
         try {
             assertThat(await(runnerEntered)).as("effect runner entered").isTrue();
@@ -80,8 +81,7 @@ class FiberLifecycleConcurrencyTest {
         Context ctx = Context.create();
         AtomicInteger invocations = new AtomicInteger();
         CompletableFuture<Object> restartGate = new CompletableFuture<>();
-        Fiber fiber = ctx.plugin((c, config) ->
-                invocations.incrementAndGet() == 1 ? null : restartGate);
+        Fiber fiber = ctx.plugin((c, config) -> invocations.incrementAndGet() == 1 ? null : restartGate);
 
         assertThat(fiber.state()).isEqualTo(FiberState.ACTIVE);
 
@@ -106,8 +106,8 @@ class FiberLifecycleConcurrencyTest {
         AtomicInteger invocations = new AtomicInteger();
         AtomicInteger staleResourceDisposals = new AtomicInteger();
 
-        Fiber fiber = ctx.plugin((c, config) ->
-                invocations.incrementAndGet() == 1 ? firstGeneration : secondGeneration);
+        Fiber fiber =
+                ctx.plugin((c, config) -> invocations.incrementAndGet() == 1 ? firstGeneration : secondGeneration);
 
         CompletableFuture<Fiber> restart = fiber.restart();
         assertThat(invocations).hasValue(2);
@@ -128,15 +128,13 @@ class FiberLifecycleConcurrencyTest {
     void simultaneousDependencyNotifications_shouldActivateFiberOnce() {
         Context ctx = Context.create();
         AtomicInteger bodyRuns = new AtomicInteger();
-        java.util.concurrent.atomic.AtomicBoolean aReady =
-                new java.util.concurrent.atomic.AtomicBoolean(false);
-        java.util.concurrent.atomic.AtomicBoolean bReady =
-                new java.util.concurrent.atomic.AtomicBoolean(false);
+        AtomicBoolean aReady = new AtomicBoolean(false);
+        AtomicBoolean bReady = new AtomicBoolean(false);
 
         ctx.reflect().provide("svc-a", "a", ctx, ignored -> aReady.get());
         ctx.reflect().provide("svc-b", "b", ctx, ignored -> bReady.get());
 
-        Fiber fiber = ctx.inject(java.util.List.of("svc-a", "svc-b"), (c, config) -> {
+        Fiber fiber = ctx.inject(List.of("svc-a", "svc-b"), (c, config) -> {
             bodyRuns.incrementAndGet();
             return null;
         });
@@ -167,8 +165,7 @@ class FiberLifecycleConcurrencyTest {
     @Test
     void restartRacingWithDependencyInvalidation_shouldSettleToPending() {
         Context ctx = Context.create();
-        java.util.concurrent.atomic.AtomicBoolean ready =
-                new java.util.concurrent.atomic.AtomicBoolean(true);
+        AtomicBoolean ready = new AtomicBoolean(true);
         AtomicInteger bodyRuns = new AtomicInteger();
 
         ctx.reflect().provide("gated", "value", ctx, ignored -> ready.get());
