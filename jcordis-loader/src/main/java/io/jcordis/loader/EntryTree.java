@@ -33,6 +33,7 @@ public abstract class EntryTree {
     private final EntryTree parentTree;
     /** Shared by every subtree so cross-tree ownership changes are atomic. */
     private final Object mutationLock;
+
     private final List<CommitListener> commitListeners = new CopyOnWriteArrayList<>();
     public final EntryGroup root;
     public final Map<String, Entry> store = new ConcurrentHashMap<>();
