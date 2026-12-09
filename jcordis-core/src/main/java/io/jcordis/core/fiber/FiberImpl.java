@@ -542,16 +542,20 @@ public final class FiberImpl implements Fiber {
     /** Runs only on this Fiber's transition drainer. */
     private void refreshInternal() {
         if (disposed.get() || runtime == null) return;
+        setEpoch(resolveEpoch());
+    }
+
+    /** Computes the desired epoch from the latest dependency snapshot. */
+    private String resolveEpoch() {
         StringBuilder targetEpoch = new StringBuilder().append(revision);
         for (String name : inject.keySet()) {
             Impl impl = store.get(name);
             if (impl == null) {
-                setEpoch(INACTIVE);
-                return;
+                return INACTIVE;
             }
             targetEpoch.append(':').append(impl.fiber().uid());
         }
-        setEpoch(targetEpoch.toString());
+        return targetEpoch.toString();
     }
 
     private CompletableFuture<Void> enqueueTransition(Runnable action) {
@@ -616,7 +620,18 @@ public final class FiberImpl implements Fiber {
             reload();
         } else {
             unloadBody();
-            reload();
+            if (disposed.get()) return;
+
+            // Dependency checks can be updated by ReflectService while this
+            // transition is unloading the previous body. Reconcile against
+            // that latest snapshot before starting a replacement body; never
+            // execute a body for an epoch that has already become obsolete.
+            String latestEpoch = resolveEpoch();
+            if (!Objects.equals(epoch, latestEpoch)) {
+                setEpoch(latestEpoch);
+            } else {
+                reload();
+            }
         }
     }
 
