@@ -78,6 +78,7 @@ public final class FiberImpl implements Fiber {
     private final Object transitionMonitor = new Object();
     private final ArrayDeque<TransitionTask> transitionQueue = new ArrayDeque<>();
     private boolean drainingTransitions;
+    private boolean refreshQueued;
 
     private record TransitionTask(Runnable action, CompletableFuture<Void> completion) {}
 
@@ -519,7 +520,23 @@ public final class FiberImpl implements Fiber {
     @Override
     public void refresh() {
         if (runtime == null) return;
-        enqueueTransition(this::refreshInternal);
+        enqueueRefresh();
+    }
+
+    /** Coalesces refresh requests that have not started draining yet. */
+    private CompletableFuture<Void> enqueueRefresh() {
+        synchronized (transitionMonitor) {
+            if (refreshQueued) {
+                return CompletableFuture.completedFuture(null);
+            }
+            refreshQueued = true;
+        }
+        return enqueueTransition(() -> {
+            synchronized (transitionMonitor) {
+                refreshQueued = false;
+            }
+            refreshInternal();
+        });
     }
 
     /** Runs only on this Fiber's transition drainer. */
