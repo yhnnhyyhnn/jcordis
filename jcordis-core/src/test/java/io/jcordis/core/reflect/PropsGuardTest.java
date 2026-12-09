@@ -85,6 +85,45 @@ class PropsGuardTest {
     }
 
     @Test
+    void concurrentServiceAndAccessorDeclarationsShouldHaveOneWinner() {
+        Context root = Context.create();
+        CyclicBarrier start = new CyclicBarrier(2);
+
+        CompletableFuture<Boolean> service = CompletableFuture.supplyAsync(() -> {
+            await(start);
+            try {
+                root.reflect().provide("contended", new Object(), root);
+                return true;
+            } catch (IllegalStateException expected) {
+                return false;
+            }
+        });
+        CompletableFuture<Boolean> accessor = CompletableFuture.supplyAsync(() -> {
+            await(start);
+            try {
+                root.reflect().mixin("svc", java.util.List.of("contended"));
+                return true;
+            } catch (IllegalStateException expected) {
+                return false;
+            }
+        });
+
+        assertThat(CompletableFuture.allOf(service, accessor).thenApply(ignored ->
+                service.join() ^ accessor.join()).join())
+                .as("exactly one declaration kind must win the atomic reservation")
+                .isTrue();
+        root.fiber().disposeAsync().join();
+    }
+
+    private static void await(CyclicBarrier barrier) {
+        try {
+            barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception error) {
+            throw new AssertionError("declaration race did not synchronize", error);
+        }
+    }
+
+    @Test
     void canonicalKeysShouldBeValueComparableWithoutACache() {
         ServiceKey<Object> first = ServiceKey.of("timer");
         ServiceKey<Object> second = ServiceKey.of("timer");
