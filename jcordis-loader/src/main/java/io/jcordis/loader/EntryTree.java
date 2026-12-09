@@ -238,16 +238,16 @@ public abstract class EntryTree {
         EntryTree source = entry.parent.tree;
         Object lock = source.mutationLock;
         if (lock != target.mutationLock) {
-            throw new IllegalArgumentException(\"cannot transfer entries between unrelated trees\");
+            throw new IllegalArgumentException("cannot transfer entries between unrelated trees");
         }
         synchronized (lock) {
             String id = entry.options.id;
             if (target.store.putIfAbsent(id, entry) != null) {
-                throw new IllegalArgumentException(\"entry \" + id + \" already exists in the target tree\");
+                throw new IllegalArgumentException("entry " + id + " already exists in the target tree");
             }
             if (!source.store.remove(id, entry)) {
                 target.store.remove(id, entry);
-                throw new IllegalStateException(\"source tree no longer owns entry \" + id);
+                throw new IllegalStateException("source tree no longer owns entry " + id);
             }
         }
     }
