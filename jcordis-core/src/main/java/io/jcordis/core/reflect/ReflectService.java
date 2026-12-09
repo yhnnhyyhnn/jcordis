@@ -65,6 +65,28 @@ public final class ReflectService {
         });
     }
 
+    /**
+     * Runs a short dependency-cache publication while the registry entry is
+     * locked against concurrent replacement. The action must not call back
+     * into this registry or execute user code.
+     */
+    public boolean publishIfCurrent(String name, Context source, Impl expected, Runnable publication) {
+        ServiceKey<?> key = implKey(name, source);
+        boolean[] matched = {false};
+        store.compute(key, (ignored, current) -> {
+            Impl visible = current;
+            if (visible != null && visible.fiber().state() != FiberState.ACTIVE) {
+                visible = null;
+            }
+            if (visible == expected) {
+                publication.run();
+                matched[0] = true;
+            }
+            return current;
+        });
+        return matched[0];
+    }
+
     /** Returns the impl under {@code name}, or {@code null} when missing or inactive. */
     public Impl getImpl(String name, boolean strict, Context source) {
         ServiceKey<?> key = source.isolateKey(name);
