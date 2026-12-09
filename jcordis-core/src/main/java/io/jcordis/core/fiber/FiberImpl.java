@@ -76,6 +76,7 @@ public final class FiberImpl implements Fiber {
      * code, events, or disposables are invoked.
      */
     private final Object transitionMonitor = new Object();
+
     private final ArrayDeque<TransitionTask> transitionQueue = new ArrayDeque<>();
     private boolean drainingTransitions;
     private boolean refreshQueued;
@@ -683,8 +684,8 @@ public final class FiberImpl implements Fiber {
                 CompletableFuture<Void> completion = new CompletableFuture<>();
                 inertia = completion;
                 future.whenComplete((value, failure) -> {
-                    CompletableFuture<Void> commit = enqueueTransition(
-                            () -> completeAsyncLoad(loadEpoch, value, failure));
+                    CompletableFuture<Void> commit =
+                            enqueueTransition(() -> completeAsyncLoad(loadEpoch, value, failure));
                     commit.whenComplete((ignored, commitFailure) -> {
                         if (commitFailure == null) {
                             completion.complete(null);
