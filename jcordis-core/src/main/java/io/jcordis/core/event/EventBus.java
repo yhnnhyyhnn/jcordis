@@ -123,7 +123,7 @@ public final class EventBus {
                     // CAS guards the double-dispatch window: two threads
                     // emitting the same event must run the listener once
                     if (!armed.compareAndSet(true, false)) return null;
-                    Disposable disposable = ref.get();
+                    Disposable disposable = ref.getAndSet(null);
                     if (disposable != null) {
                         disposable.dispose();
                     }
@@ -131,6 +131,14 @@ public final class EventBus {
                 },
                 options);
         ref.set(wrapper);
+        // Registration becomes visible before on() returns. An emitter may
+        // win the race and consume the one-shot hook while ref is still null;
+        // in that case the dispatching thread cannot dispose the registration.
+        // Reconcile that window here without double-disposing when the callback
+        // has already claimed the reference.
+        if (!armed.get() && ref.compareAndSet(wrapper, null)) {
+            wrapper.dispose();
+        }
         return wrapper;
     }
 
